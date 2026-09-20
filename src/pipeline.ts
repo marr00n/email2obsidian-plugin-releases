@@ -43,6 +43,13 @@ export interface PipelineSettings {
   subjectPrefixStrip?: string;
   /** See `subjectPrefixStrip`. */
   subjectPrefixIsRegex?: boolean;
+  /**
+   * Whether an email carrying attachments gets its own folder alongside its
+   * note, rather than the note under `notesFolder` and its files wherever
+   * the Obsidian Vault's own attachment setting points. Absent means yes,
+   * this feature's shipped default.
+   */
+  useAttachmentFolders?: boolean;
 }
 
 export type { SyncMode };
@@ -183,6 +190,7 @@ export async function runSync(opts: SyncOptions): Promise<SyncResult> {
             },
             (msg) => report.warn(msg)
           ),
+    useAttachmentFolders: settings.useAttachmentFolders,
   };
 
   // Flipped by a worker the instant it hits a 429; read back by the pool
