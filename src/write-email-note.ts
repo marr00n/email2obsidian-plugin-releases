@@ -6,7 +6,7 @@ import {
   type AttachmentSaveError,
   type Sleep,
 } from './attachments';
-import { renderEmailMarkdown } from './helpers';
+import { cidKey, referencedCids, renderEmailMarkdown } from './helpers';
 import type { NoteNamer } from './note-namer';
 import type { SyncReport } from './sync-report';
 
@@ -261,6 +261,10 @@ async function isOwnNote(vault: Vault, file: TFile): Promise<boolean> {
  * image, in an email whose body holds data URIs. Anything else marked inline
  * (Apple Mail and Outlook mark PDFs this way) is downloaded like any other
  * file, or it would never reach the vault at all.
+ *
+ * So is an inline image the body refers to by `cid:`, even when other images
+ * in the same body are data URIs: the body does not carry that one, and the
+ * reference is rewritten to the downloaded file (`rewriteCidReferences`).
  */
 function partitionByInline(
   attachments: AttachmentMeta[] | undefined,
@@ -270,11 +274,17 @@ function partitionByInline(
   nonInline: AttachmentMeta[];
 } {
   const bodyEmbeds = markdownBody.includes('data:');
+  const referenced = referencedCids(markdownBody);
   const inline: AttachmentMeta[] = [];
   const nonInline: AttachmentMeta[] = [];
   for (const att of attachments || []) {
+    const referencedByCid =
+      att.contentId !== null && referenced.has(cidKey(att.contentId));
     const embeddedInBody =
-      att.isInline && bodyEmbeds && att.mimeType.toLowerCase().startsWith('image/');
+      att.isInline &&
+      bodyEmbeds &&
+      !referencedByCid &&
+      att.mimeType.toLowerCase().startsWith('image/');
     if (embeddedInBody) {
       inline.push(att);
     } else {

@@ -67,7 +67,8 @@ Query params: `cursor`, `limit` (clamped 1–100, default 10), `sort`
       "fileSize": 10234,                     // number, bytes
       "mimeType": "application/pdf",
       "createdAt": "2026-09-09 08:14:02",
-      "contentDisposition": "attachment"     // string | null
+      "contentDisposition": "attachment",    // string | null
+      "contentId": "7F3A-B2@home"            // string | null, MIME Content-ID without <>; null before the field existed
     }
   ]
 }

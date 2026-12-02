@@ -157,6 +157,32 @@ describe('createE2oClient / getEmail', () => {
     ]);
   });
 
+  it('reads contentId without angle brackets, and null when missing or empty', async () => {
+    const base = { fileName: 'a.png', fileSize: 1, mimeType: 'image/png', createdAt: '2026-09-09 08:14:02', contentDisposition: 'inline' };
+    const http = createFakeHttp([
+      detailRoute({
+        attachments: [
+          { id: 1, ...base, contentId: '<part1@home>' },
+          { id: 2, ...base, contentId: 'part2@home' },
+          { id: 3, ...base, contentId: '' },
+          { id: 4, ...base, contentId: null },
+          { id: 5, ...base },
+        ],
+      }),
+    ]);
+    const client = createE2oClient({ apiKey: API_KEY, http });
+
+    const detail = await client.getEmail(42);
+
+    expect(detail.attachments.map((a) => a.contentId)).toEqual([
+      'part1@home',
+      'part2@home',
+      null,
+      null,
+      null,
+    ]);
+  });
+
   it('normalizes createdAt from SQL timestamp (space) to ISO-like (T)', async () => {
     const http = createFakeHttp([detailRoute({ createdAt: '2026-09-09 08:14:02' })]);
     const client = createE2oClient({ apiKey: API_KEY, http });

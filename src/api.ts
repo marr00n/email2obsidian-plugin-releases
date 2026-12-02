@@ -79,6 +79,12 @@ export interface AttachmentMeta {
   createdAt: string;
   /** Derived from the wire `contentDisposition` (`'inline'`). */
   isInline: boolean;
+  /**
+   * The MIME Content-ID, without angle brackets: the email's HTML refers to
+   * the attachment as `cid:<this>`. Null when the part had none, and from a
+   * service that predates the field.
+   */
+  contentId: string | null;
 }
 
 export interface EmailDetail extends EmailSummary {
@@ -544,7 +550,18 @@ function toAttachmentMeta(entry: unknown): AttachmentMeta | null {
         : 'application/octet-stream',
     createdAt: normalizeTimestamp(entry.createdAt),
     isInline: entry.contentDisposition === 'inline',
+    contentId: toContentId(entry.contentId),
   };
+}
+
+/**
+ * The wire `contentId`, kept only when it is a non-empty string. The service
+ * already drops the brackets; this copes with one that does not.
+ */
+function toContentId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().replace(/^<(.*)>$/, '$1').trim();
+  return trimmed.length ? trimmed : null;
 }
 
 const SQL_TIMESTAMP = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/;

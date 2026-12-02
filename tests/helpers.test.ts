@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
-import { processInlinePlaceholders, renderEmailMarkdown } from '../src/helpers';
+import { cidKey, processInlinePlaceholders, renderEmailMarkdown } from '../src/helpers';
 import type { AttachmentMeta, EmailDetail } from '../src/api';
 
 const saver = vi.fn(async (opts: any) => {
@@ -331,5 +331,145 @@ describe('renderEmailMarkdown attachment links', () => {
     const line = await attachmentLine('[draft] report.pdf', 'Notes/draft report.pdf');
 
     expect(line.startsWith('- [\\[draft\\] report.pdf]')).toBe(true);
+  });
+});
+
+describe('cidKey', () => {
+  it('matches a cid: URL to its Content-ID however each is written', () => {
+    const key = cidKey('<Part1.ABC@Mail.Example>');
+
+    expect(cidKey('cid:part1.abc@mail.example')).toBe(key);
+    expect(cidKey('CID:Part1.ABC%40Mail.Example')).toBe(key);
+    expect(cidKey('Part1.ABC@Mail.Example')).toBe(key);
+  });
+
+  it('survives a stray percent sign', () => {
+    expect(cidKey('cid:50%off@x')).toBe('50%off@x');
+  });
+});
+
+describe('renderEmailMarkdown cid: references', () => {
+  const pdf = {
+    id: 5,
+    fileName: 'a.pdf',
+    fileSize: 1,
+    mimeType: 'application/pdf',
+    createdAt: '2026-01-01T00:00:00',
+    isInline: true,
+    contentId: 'doc@x',
+  } as AttachmentMeta;
+
+  async function body(markdownBody: string, savedPaths: Record<number, string>) {
+    const { markdown } = await renderEmailMarkdown(
+      {
+        id: 1,
+        subject: 'S',
+        createdAt: '2026-01-01T00:00:00',
+        hashtags: [],
+        vaultMarker: null,
+        markdownBody,
+        attachments: [pdf],
+      } as EmailDetail,
+      {
+        nonInlineAttachments: [pdf],
+        savedPaths,
+        inlineSaver: async () => ({ filename: 'x', path: 'x' }),
+      }
+    );
+    return markdown.split('## Email Attachments')[0];
+  }
+
+  it('embeds a matched cid: image reference, title and angle brackets included', async () => {
+    const out = await body('![](<cid:doc@x> "Scan")', { 5: 'Files/a.pdf' });
+
+    expect(out).toContain('![[Files/a.pdf]]');
+  });
+
+  it('labels a matched link with no text by the file name', async () => {
+    const out = await body('[](cid:doc@x)', { 5: 'Files/a.pdf' });
+
+    expect(out).toContain('[a.pdf](Files/a.pdf)');
+  });
+
+  it('keeps the text of a reference whose file was not saved', async () => {
+    const out = await body('[Open it](cid:doc@x)', {});
+
+    expect(out).toContain('Open it');
+    expect(out).not.toContain('cid:');
+  });
+
+  it('leaves links that are not cid: alone', async () => {
+    const out = await body('[site](https://example.com/cid:doc@x)', { 5: 'Files/a.pdf' });
+
+    expect(out).toContain('[site](https://example.com/cid:doc@x)');
+  });
+});
+
+describe('renderEmailMarkdown cid: references as turndown writes them', () => {
+  const att = (id: number, contentId: string, mimeType: string) =>
+    ({
+      id,
+      fileName: `f${id}`,
+      fileSize: 1,
+      mimeType,
+      createdAt: '2026-01-01T00:00:00',
+      isInline: true,
+      contentId,
+    }) as AttachmentMeta;
+
+  async function render(markdownBody: string, atts: AttachmentMeta[], savedPaths: Record<number, string>) {
+    const { markdown } = await renderEmailMarkdown(
+      {
+        id: 1,
+        subject: 'S',
+        createdAt: '2026-01-01T00:00:00',
+        hashtags: [],
+        vaultMarker: null,
+        markdownBody,
+        attachments: atts,
+      } as EmailDetail,
+      { nonInlineAttachments: atts, savedPaths, inlineSaver: async () => ({ filename: 'x', path: 'x' }) }
+    );
+    return markdown.split('## Email Attachments')[0];
+  }
+
+  const img = att(1, 'IMG-1@home', 'image/png');
+  const pdf = att(2, 'PDF-1@home', 'application/pdf');
+
+  it('rewrites a link wrapping an image, both halves', async () => {
+    const out = await render('[![Rechnung.pdf](cid:IMG-1@home)](cid:PDF-1@home)', [img, pdf], {
+      1: 'Att/img.png',
+      2: 'Att/Rechnung.pdf',
+    });
+
+    expect(out).toContain('[![[Att/img.png]]](Att/Rechnung.pdf)');
+    expect(out).not.toContain('cid:');
+  });
+
+  it('leaves no cid: link when neither half of a wrapped image matches', async () => {
+    const out = await render('[![Logo](cid:nope1@x)](cid:nope2@x)', [img, pdf], {});
+
+    expect(out).toContain('Logo');
+    expect(out).not.toContain('cid:');
+    expect(out).not.toContain('[](');
+  });
+
+  it('matches a title holding escaped quotes', async () => {
+    const out = await render('![a](cid:IMG-1@home "Scan \\"one\\"")', [img], { 1: 'Att/img.png' });
+
+    expect(out).toContain('![[Att/img.png]]');
+    expect(out).not.toContain('cid:');
+  });
+
+  it('matches a cid with an escaped bracket, and one in angle brackets with a space', async () => {
+    const odd = att(3, 'a)b@x', 'image/png');
+    const spaced = att(4, 'a b@x', 'image/png');
+
+    const out = await render('![](cid:a\\)b@x) ![](<cid:a b@x>)', [odd, spaced], {
+      3: 'Att/odd.png',
+      4: 'Att/spaced.png',
+    });
+
+    expect(out).toContain('![[Att/odd.png]] ![[Att/spaced.png]]');
   });
 });
