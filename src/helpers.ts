@@ -159,11 +159,13 @@ export async function renderEmailMarkdown(
 
   const nonInline = options.nonInlineAttachments;
 
+  const body = rewriteCidReferences(inlineResult.body, nonInline, options.savedPaths);
+
   const attachmentSection = nonInline.length
     ? buildAttachmentSection(nonInline, options.savedPaths)
     : '';
 
-  const markdown = [frontmatter, '', inlineResult.body.trimEnd(), attachmentSection]
+  const markdown = [frontmatter, '', body.trimEnd(), attachmentSection]
     .filter(Boolean)
     .join('\n\n');
 
@@ -172,6 +174,129 @@ export async function renderEmailMarkdown(
     inlineEmbeds: inlineResult.inlineEmbeds,
     inlineErrors: inlineResult.errors,
   };
+}
+
+/**
+ * The key a `cid:` reference and a Content-ID are compared by.
+ *
+ * `cid:abc%40host` names the part whose Content-ID header is `<abc@host>`
+ * (RFC 2392), so the scheme, the percent-encoding and the brackets all come
+ * off. Compared without case: mail clients are not consistent about it, and
+ * two parts of one email never differ by case alone.
+ */
+export function cidKey(value: string): string {
+  // Turndown backslash-escapes `)` and `\` in a bare target; undo that first.
+  let id = value.trim().replace(/^cid:/i, '').replace(/\\(.)/g, '$1');
+  try {
+    id = decodeURIComponent(id);
+  } catch {
+    // A stray `%` that is not an escape: compare the text as it is.
+  }
+  return id.replace(/^<(.*)>$/, '$1').trim().toLowerCase();
+}
+
+/**
+ * A `cid:` target as turndown writes it: bare, with any `)` or `\` in it
+ * backslash-escaped, or in angle brackets, where it may hold spaces.
+ */
+const CID_TARGET = String.raw`<(cid:[^>]+)>|(cid:(?:\\.|[^\s)\\])+)`;
+
+/**
+ * Link text, which may already hold one embed: turndown writes an image
+ * wrapped in a link as `[![alt](cid:…)](cid:…)`, and the inner image is
+ * rewritten first, to `![[…]]` or `![](…)`.
+ */
+const CID_TEXT = String.raw`(?:\\.|!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)|[^[\]\\])*`;
+
+/** An optional link title: `"…"` or `'…'`, with escaped quotes inside. */
+const CID_TITLE = String.raw`(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))?`;
+
+/**
+ * A `cid:` image or link, as the service's HTML-to-markdown conversion writes
+ * them: `![alt](cid:…)` or `[text](cid:…)`, optionally with a title.
+ */
+function cidReferencePattern(): RegExp {
+  return new RegExp(
+    String.raw`(!?)\[(${CID_TEXT})\]\(\s*(?:${CID_TARGET})${CID_TITLE}\s*\)`,
+    'gi'
+  );
+}
+
+/**
+ * The Content-IDs the email text refers to, as `cidKey` keys. Read with the
+ * same pattern `rewriteCidReferences` rewrites, so the two cannot disagree
+ * about what counts as a reference.
+ */
+export function referencedCids(body: string): Set<string> {
+  const keys = new Set<string>();
+  const matches: RegExpMatchArray[] = Array.from(body.matchAll(cidReferencePattern()));
+  for (const match of matches) {
+    keys.add(cidKey(match[3] ?? match[4] ?? ''));
+    // A link's text can hold an image of its own (`[![…](cid:…)](cid:…)`).
+    const inner: Set<string> = referencedCids(match[2] ?? '');
+    inner.forEach((key) => keys.add(key));
+  }
+  return keys;
+}
+
+/**
+ * Point every `cid:` reference in the email text at the file it names.
+ *
+ * Apple Mail and Outlook show attachments inside the HTML, above all in a
+ * forwarded message, and refer to each by Content-ID. Left as they arrive,
+ * those references are links into the original email that Obsidian cannot
+ * follow, so the note showed a link to the attachment that opened an empty
+ * note, although the file itself had been saved.
+ *
+ * A reference that matches a saved attachment becomes an embed (`![…]`) or
+ * a link (`[…]`) to it. One that matches nothing saved, because the service
+ * sent no Content-ID or the download failed, keeps only its text: a dead
+ * link is worse than none.
+ *
+ * A link wrapping an image needs two passes, inner image first; the loop
+ * stops as soon as a pass changes nothing.
+ */
+function rewriteCidReferences(
+  body: string,
+  attachments: AttachmentMeta[],
+  savedPaths: Record<number, string> | undefined
+): string {
+  if (!/cid:/i.test(body)) return body;
+
+  const pathByCid = new Map<string, string>();
+  for (const att of attachments) {
+    const path = savedPaths?.[att.id];
+    if (att.contentId && path) pathByCid.set(cidKey(att.contentId), path);
+  }
+
+  const rewriteOnce = (text: string) =>
+    text.replace(
+      cidReferencePattern(),
+      (_match, isEmbed: string, label: string, bracketed?: string, bare?: string) => {
+        const path = pathByCid.get(cidKey(bracketed ?? bare ?? ''));
+        if (!path) return label;
+        if (isEmbed) return embedLink(path);
+        return fileLink(label.trim().length ? label : escapeLinkText(fileNameOf(path)), path);
+      }
+    );
+
+  let current = body;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = rewriteOnce(current);
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+/** The last segment of a vault path. */
+function fileNameOf(path: string): string {
+  return path.replace(/\\/g, '/').split('/').pop() ?? path;
+}
+
+/** A markdown link to a saved file; `text` is already markdown. */
+function fileLink(text: string, path: string): string {
+  return `[${text}](${encodeLinkTarget(normalizeLinkPath(path))})`;
 }
 
 /**
@@ -218,7 +343,7 @@ function buildAttachmentSection(
     // the vault rather than never arriving.
     lines.push(
       savedPath
-        ? `- [${text}](${encodeLinkTarget(normalizeLinkPath(savedPath))})`
+        ? `- ${fileLink(text, savedPath)}`
         : `- ${escapePlainName(att.fileName)} (could not be downloaded)`
     );
   }

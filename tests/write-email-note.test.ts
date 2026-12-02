@@ -19,6 +19,7 @@ function attachment(overrides: Partial<AttachmentMeta> & { id: number }): Attach
     mimeType: 'text/plain',
     createdAt: '2026-01-01T00:00:00',
     isInline: false,
+    contentId: null,
     ...overrides,
   };
 }
@@ -367,5 +368,111 @@ describe('writeEmailNote when the fill-in step fails', () => {
     ).rejects.toMatchObject({ code: 'rate-limited' });
 
     expect(noteText(vault, 'Notes/Hello.md')).toBe('Someone else got here first.');
+  });
+});
+
+describe('writeEmailNote and cid: references from a forwarded email', () => {
+  it('embeds a cid: image and links a cid: PDF to the files it saved', async () => {
+    const { ctx, vault } = await makeContext({ 20: 'png bytes', 21: 'pdf bytes' });
+
+    const result = await writeEmailNote(
+      ctx,
+      email({
+        markdownBody: [
+          'Begin forwarded message:',
+          '![](cid:7F3A-B2@home)',
+          '[Rechnung Nr 12.pdf](cid:PDF-1@home)',
+        ].join('\n\n'),
+        attachments: [
+          attachment({
+            id: 20,
+            fileName: 'scan.png',
+            mimeType: 'image/png',
+            isInline: true,
+            contentId: '7F3A-B2@home',
+          }),
+          attachment({
+            id: 21,
+            fileName: 'Rechnung Nr 12.pdf',
+            mimeType: 'application/pdf',
+            isInline: true,
+            contentId: 'pdf-1@home',
+          }),
+        ],
+      })
+    );
+
+    const text = noteText(vault, result.notePath);
+    expect(text).toContain('![[Notes/scan.png]]');
+    expect(text).toContain('[Rechnung Nr 12.pdf](Notes/Rechnung%20Nr%2012.pdf)');
+    expect(text).not.toContain('cid:');
+  });
+
+  it('downloads a cid: image even when the body also carries data: images', async () => {
+    const downloadCalls: number[] = [];
+    const { ctx, vault } = await makeContext({ 30: 'png bytes' }, downloadCalls);
+
+    const result = await writeEmailNote(
+      ctx,
+      email({
+        markdownBody: 'Logo ![](data:text/plain;base64,QQ==)\n\n![](cid:photo@x)',
+        attachments: [
+          attachment({
+            id: 30,
+            fileName: 'photo.png',
+            mimeType: 'image/png',
+            isInline: true,
+            contentId: 'photo@x',
+          }),
+        ],
+      })
+    );
+
+    expect(downloadCalls).toEqual([30]);
+    expect(noteText(vault, result.notePath)).toContain('![[Notes/photo.png]]');
+  });
+
+  it('keeps only the text of a cid: reference it could not match', async () => {
+    // A service without Content-IDs: the file is still saved and listed, but
+    // nothing can say which reference it is, so no dead link is written.
+    const { ctx, vault } = await makeContext({ 40: 'pdf bytes' });
+
+    const result = await writeEmailNote(
+      ctx,
+      email({
+        markdownBody: 'See [Vertrag.pdf](cid:abc@x) and ![Logo](cid:def@x)',
+        attachments: [
+          attachment({ id: 40, fileName: 'Vertrag.pdf', mimeType: 'application/pdf' }),
+        ],
+      })
+    );
+
+    const text = noteText(vault, result.notePath);
+    expect(text).toContain('See Vertrag.pdf and Logo');
+    expect(text).not.toContain('cid:');
+    expect(text).toContain('- [Vertrag.pdf](Notes/Vertrag.pdf)');
+  });
+});
+
+describe('writeEmailNote and a forwarded image wrapped in a link', () => {
+  it('downloads the image even beside data: images, and rewrites both halves', async () => {
+    const downloadCalls: number[] = [];
+    const { ctx, vault } = await makeContext({ 50: 'png', 51: 'pdf' }, downloadCalls);
+
+    const result = await writeEmailNote(
+      ctx,
+      email({
+        markdownBody: '![](data:text/plain;base64,QQ==)\n\n[![Scan](cid:img@x)](cid:doc@x)',
+        attachments: [
+          attachment({ id: 50, fileName: 'scan.png', mimeType: 'image/png', isInline: true, contentId: 'img@x' }),
+          attachment({ id: 51, fileName: 'doc.pdf', mimeType: 'application/pdf', isInline: true, contentId: 'doc@x' }),
+        ],
+      })
+    );
+
+    expect(downloadCalls.sort()).toEqual([50, 51]);
+    const text = noteText(vault, result.notePath);
+    expect(text).toContain('[![[Notes/scan.png]]](Notes/doc.pdf)');
+    expect(text).not.toContain('cid:');
   });
 });
