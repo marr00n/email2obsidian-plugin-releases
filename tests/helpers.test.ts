@@ -472,4 +472,25 @@ describe('renderEmailMarkdown cid: references as turndown writes them', () => {
 
     expect(out).toContain('![[Att/odd.png]] ![[Att/spaced.png]]');
   });
+
+  it('names a matched link by its file when the image inside it came to nothing', async () => {
+    const out = await render('[![](cid:nope@x)](cid:PDF-1@home)', [img, pdf], { 2: 'Att/Rechnung.pdf' });
+
+    expect(out).toContain('[Rechnung.pdf](Att/Rechnung.pdf)');
+  });
+
+  it('stays fast on long bodies full of brackets that are not references', async () => {
+    const bodies = [
+      '![' .repeat(500_000) + ' cid:x',
+      ('[' + 'word ![ '.repeat(6)).repeat(20_000) + ' cid:x',
+      '[x](cid:' + 'a'.repeat(1_000_000),
+      ']('.repeat(200_000) + 'cid:x)',
+    ];
+    for (const markdownBody of bodies) {
+      const started = Date.now();
+      await render(markdownBody, [img], { 1: 'Att/img.png' });
+      expect(Date.now() - started).toBeLessThan(2000);
+    }
+  });
 });
+
