@@ -3,6 +3,7 @@
 ## Git Commits
 
 - NEVER add a `Co-Authored-By` trailer or any other attribution that lists Claude as a co-author or contributor in git commits.
+- Claude attribution is also kept off GitHub by a `PreToolUse` hook (`.claude/settings.json` → `.claude/hooks/block-claude-attribution.mjs`). If it blocks a call, remove the attribution and retry; do not work around the hook. Tests: `node --test .claude/hooks/*.test.mjs`.
 
 ## Releases
 
