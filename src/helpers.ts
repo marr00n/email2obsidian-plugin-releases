@@ -195,48 +195,101 @@ export function cidKey(value: string): string {
   return id.replace(/^<(.*)>$/, '$1').trim().toLowerCase();
 }
 
-/**
- * A `cid:` target as turndown writes it: bare, with any `)` or `\` in it
- * backslash-escaped, or in angle brackets, where it may hold spaces.
- */
-const CID_TARGET = String.raw`<(cid:[^>]+)>|(cid:(?:\\.|[^\s)\\])+)`;
+/** Where each `cid:` reference sits in the email text. */
+interface CidReference {
+  /** Index of the `!` or `[` that opens it. */
+  start: number;
+  /** Index just past the closing `)`. */
+  end: number;
+  isEmbed: boolean;
+  /** The alt or link text, still markdown. */
+  label: string;
+  /** The `cid:` target as written, scheme included. */
+  cid: string;
+}
+
+/** Longest link text, target or title read, so a reference costs bounded work. */
+const MAX_REFERENCE_PART = 2000;
 
 /**
- * Link text, which may already hold one embed: turndown writes an image
- * wrapped in a link as `[![alt](cid:…)](cid:…)`, and the inner image is
- * rewritten first, to `![[…]]` or `![](…)`.
+ * Where a `cid:` target can start: `](cid:` or `](<cid:`. Searched for
+ * directly, so the scan is linear in the body; each candidate is then read
+ * forwards for its target and backwards for its text.
  */
-const CID_TEXT = String.raw`(?:\\.|!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)|[^[\]\\])*`;
-
-/** An optional link title: `"…"` or `'…'`, with escaped quotes inside. */
-const CID_TITLE = String.raw`(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))?`;
+const CID_TARGET_START = /\]\(\s*<?cid:/gi;
 
 /**
- * A `cid:` image or link, as the service's HTML-to-markdown conversion writes
- * them: `![alt](cid:…)` or `[text](cid:…)`, optionally with a title.
+ * The target and optional title after `](`, as turndown writes them: bare
+ * with any `)` or `\` backslash-escaped, or in angle brackets, where it may
+ * hold spaces. Sticky, and bounded, so it reads only from where it is put.
  */
-function cidReferencePattern(): RegExp {
-  return new RegExp(
-    String.raw`(!?)\[(${CID_TEXT})\]\(\s*(?:${CID_TARGET})${CID_TITLE}\s*\)`,
-    'gi'
-  );
+const CID_TARGET_TAIL = new RegExp(
+  String.raw`\s*(?:<(cid:[^>\n]{1,${MAX_REFERENCE_PART}})>|(cid:(?:\\.|[^\s)\\]){1,${MAX_REFERENCE_PART}}))` +
+    String.raw`(?:\s+(?:"(?:\\.|[^"\\\n]){0,${MAX_REFERENCE_PART}}"|'(?:\\.|[^'\\\n]){0,${MAX_REFERENCE_PART}}'))?\s*\)`,
+  'iy'
+);
+
+/** Is the character at `index` escaped by an odd run of backslashes before it? */
+function isEscaped(text: string, index: number): boolean {
+  let slashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === '\\'; i -= 1) slashes += 1;
+  return slashes % 2 === 1;
 }
 
 /**
- * The Content-IDs the email text refers to, as `cidKey` keys. Read with the
- * same pattern `rewriteCidReferences` rewrites, so the two cannot disagree
- * about what counts as a reference.
+ * Every `cid:` image or link in the email text: `![alt](cid:…)` or
+ * `[text](cid:…)`, as the service's HTML-to-markdown conversion writes them.
+ *
+ * Not one regular expression: link text can hold brackets and a whole image
+ * (`[![…](cid:…)](cid:…)`), and a pattern loose enough for that backtracked
+ * for minutes on a long plain-text body full of `[`. Instead each `](cid:` is
+ * found directly and its opening `[` by walking back over balanced brackets.
+ */
+function findCidReferences(body: string): CidReference[] {
+  const references: CidReference[] = [];
+  const candidates: RegExpMatchArray[] = Array.from(body.matchAll(CID_TARGET_START));
+  for (const candidate of candidates) {
+    const close: number = candidate.index ?? 0;
+    if (isEscaped(body, close)) continue;
+
+    CID_TARGET_TAIL.lastIndex = close + 2;
+    const tail = CID_TARGET_TAIL.exec(body);
+    if (!tail) continue;
+
+    // Back from the `]` to the `[` that opens it, over balanced pairs.
+    let depth = 0;
+    let open = -1;
+    for (let i = close; i >= 0 && close - i <= MAX_REFERENCE_PART; i -= 1) {
+      const char = body[i];
+      if ((char !== '[' && char !== ']') || isEscaped(body, i)) continue;
+      depth += char === ']' ? 1 : -1;
+      if (depth === 0) {
+        open = i;
+        break;
+      }
+    }
+    if (open === -1) continue;
+
+    const isEmbed = open > 0 && body[open - 1] === '!' && !isEscaped(body, open - 1);
+    references.push({
+      start: isEmbed ? open - 1 : open,
+      end: CID_TARGET_TAIL.lastIndex,
+      isEmbed,
+      label: body.slice(open + 1, close),
+      cid: tail[1] ?? tail[2] ?? '',
+    });
+  }
+  return references;
+}
+
+/**
+ * The Content-IDs the email text refers to, as `cidKey` keys. Read by the
+ * same scanner `rewriteCidReferences` uses, so the two cannot disagree about
+ * what counts as a reference.
  */
 export function referencedCids(body: string): Set<string> {
-  const keys = new Set<string>();
-  const matches: RegExpMatchArray[] = Array.from(body.matchAll(cidReferencePattern()));
-  for (const match of matches) {
-    keys.add(cidKey(match[3] ?? match[4] ?? ''));
-    // A link's text can hold an image of its own (`[![…](cid:…)](cid:…)`).
-    const inner: Set<string> = referencedCids(match[2] ?? '');
-    inner.forEach((key) => keys.add(key));
-  }
-  return keys;
+  if (!/cid:/i.test(body)) return new Set();
+  return new Set(findCidReferences(body).map((ref) => cidKey(ref.cid)));
 }
 
 /**
@@ -253,8 +306,9 @@ export function referencedCids(body: string): Set<string> {
  * sent no Content-ID or the download failed, keeps only its text: a dead
  * link is worse than none.
  *
- * A link wrapping an image needs two passes, inner image first; the loop
- * stops as soon as a pass changes nothing.
+ * Innermost references are rewritten first, so a link wrapping an image
+ * sees the image's result as its text: an image that came to nothing leaves
+ * the link empty, and the link then takes the file's name.
  */
 function rewriteCidReferences(
   body: string,
@@ -269,24 +323,42 @@ function rewriteCidReferences(
     if (att.contentId && path) pathByCid.set(cidKey(att.contentId), path);
   }
 
-  const rewriteOnce = (text: string) =>
-    text.replace(
-      cidReferencePattern(),
-      (_match, isEmbed: string, label: string, bracketed?: string, bare?: string) => {
-        const path = pathByCid.get(cidKey(bracketed ?? bare ?? ''));
-        if (!path) return label;
-        if (isEmbed) return embedLink(path);
-        return fileLink(label.trim().length ? label : escapeLinkText(fileNameOf(path)), path);
-      }
-    );
+  const rewrite = (ref: CidReference, label: string): string => {
+    const path = pathByCid.get(cidKey(ref.cid));
+    if (!path) return label;
+    if (ref.isEmbed) return embedLink(path);
+    return fileLink(label.trim().length ? label : escapeLinkText(fileNameOf(path)), path);
+  };
 
-  let current = body;
-  for (let pass = 0; pass < 3; pass += 1) {
-    const next = rewriteOnce(current);
-    if (next === current) break;
-    current = next;
+  // References nest (an image inside a link) but never overlap otherwise.
+  // Sorted by start, outermost first, a stack gives each its children in one
+  // pass; the output is then built outermost-down, each label from its
+  // children's results, so innermost references are rewritten first.
+  type Node = CidReference & { children: Node[] };
+  const roots: Node[] = [];
+  const stack: Node[] = [];
+  const sorted = findCidReferences(body).sort((a, b) => a.start - b.start || b.end - a.end);
+  for (const ref of sorted) {
+    const node: Node = { ...ref, children: [] };
+    while (stack.length && stack[stack.length - 1].end <= node.start) stack.pop();
+    const parent = stack[stack.length - 1];
+    if (parent && node.end > parent.end) continue; // overlaps without nesting: leave it
+    (parent ? parent.children : roots).push(node);
+    stack.push(node);
   }
-  return current;
+
+  const render = (from: number, to: number, nodes: Node[]): string => {
+    let out = '';
+    let cursor = from;
+    for (const node of nodes) {
+      out += body.slice(cursor, node.start);
+      const labelStart = node.start + (node.isEmbed ? 2 : 1);
+      out += rewrite(node, render(labelStart, labelStart + node.label.length, node.children));
+      cursor = node.end;
+    }
+    return out + body.slice(cursor, to);
+  };
+  return render(0, body.length, roots);
 }
 
 /** The last segment of a vault path. */
