@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|mcp__.*[Gg][Ii][Tt][Hh][Uu][Bb].*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-claude-attribution.mjs\""
+          }
+        ]
+      }
+    ]
+  }
+}
