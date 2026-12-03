@@ -637,11 +637,75 @@ describe('writeEmailNote with "Give attachments their own folder" on', () => {
     await vault.create('Notes/Invoice/Invoice.md', OWN_NOTE);
 
     const result = await writeEmailNote(
-      { ...ctx, namer: await openNoteNames(vault, NOTE_FOLDER) },
+      {
+        ...ctx,
+        useAttachmentFolders: true,
+        namer: await openNoteNames(vault, NOTE_FOLDER, { perEmailFolders: true }),
+      },
       email({ id: 2, subject: 'Invoice' })
     );
 
     expect(result.notePath).toBe('Notes/Invoice-1.md');
+  });
+
+  it("with the setting off, a user's folder note takes no name, as before the feature", async () => {
+    const { ctx, vault } = await makeContext();
+    await vault.createFolder('Notes/Projects');
+    await vault.create('Notes/Projects/Projects.md', '# My folder note');
+
+    const result = await writeEmailNote(
+      { ...ctx, namer: await openNoteNames(vault, NOTE_FOLDER) },
+      email({ subject: 'Projects' })
+    );
+
+    expect(result.notePath).toBe('Notes/Projects.md');
+    expect(noteText(vault, 'Notes/Projects/Projects.md')).toBe('# My folder note');
+  });
+
+  it("treats a user's folder differing only in letter case as the same folder", async () => {
+    const { ctx, vault } = await folderContext({ 10: 'doc' });
+    await vault.createFolder('Notes/receipts');
+    await vault.create('Notes/receipts/March.pdf', '');
+
+    const result = await writeEmailNote(
+      ctx,
+      email({ subject: 'Receipts', attachments: [attachment({ id: 10, fileName: 'doc.txt' })] })
+    );
+
+    expect(result.notePath).toBe('Notes/Receipts-1/Receipts-1.md');
+    expect(vault.getAbstractFileByPath('Notes/receipts/doc.txt')).toBeNull();
+    expect(vault.getAbstractFileByPath('Notes/Receipts/doc.txt')).toBeNull();
+  });
+
+  it('keeps two attachments whose names differ only in letter case apart', async () => {
+    const { ctx, vault } = await folderContext({ 10: 'first', 11: 'second' });
+
+    const result = await writeEmailNote(
+      ctx,
+      email({
+        attachments: [
+          attachment({ id: 10, fileName: 'Scan.txt' }),
+          attachment({ id: 11, fileName: 'scan.txt' }),
+        ],
+      })
+    );
+
+    expect(result.attachmentErrors).toEqual([]);
+    const saved = ['Notes/Hello/Scan.txt', 'Notes/Hello/scan 1.txt', 'Notes/Hello/Scan 1.txt']
+      .filter((path) => vault.getAbstractFileByPath(path));
+    expect(saved).toHaveLength(2);
+  });
+
+  it('gives an email whose only images are data: URIs in the body its own folder', async () => {
+    const { ctx, vault } = await folderContext();
+
+    const result = await writeEmailNote(
+      ctx,
+      email({ markdownBody: 'Body ![](data:text/plain;base64,QQ==)' })
+    );
+
+    expect(result.notePath).toBe('Notes/Hello/Hello.md');
+    expect(vault.getAbstractFileByPath('Notes/Hello/inline-1-0.txt')).toBeTruthy();
   });
 
   it("does not let the user's own subfolder take a note name", async () => {

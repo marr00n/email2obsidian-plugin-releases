@@ -43,12 +43,7 @@ export interface PipelineSettings {
   subjectPrefixStrip?: string;
   /** See `subjectPrefixStrip`. */
   subjectPrefixIsRegex?: boolean;
-  /**
-   * Whether an email carrying attachments gets its own folder alongside its
-   * note, rather than the note under `notesFolder` and its files wherever
-   * the Obsidian Vault's own attachment setting points. Absent means no,
-   * the shipped default.
-   */
+  /** See `Email2ObsidianSettings.useAttachmentFolders`. Absent means off. */
   useAttachmentFolders?: boolean;
 }
 
@@ -115,6 +110,7 @@ export async function runSync(opts: SyncOptions): Promise<SyncResult> {
   const namerStart = Date.now();
   const namer = await openNoteNames(vault, noteFolder.path, {
     warn: (msg, ...details) => report.warn(msg, ...details),
+    perEmailFolders: settings.useAttachmentFolders === true,
   });
   report.debug(`openNoteNames in ${Date.now() - namerStart}ms`);
 
