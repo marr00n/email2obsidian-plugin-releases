@@ -90,7 +90,9 @@ change, and a list response cached for up to 60 seconds, do not carry them.
 - `from` — the raw `From` header as the service received it. On a forward
   this is the person who forwarded it, not the author.
 - `originalFrom` — the **Original Sender**: who wrote the message. Taken from
-  the forwarded block on a forward, otherwise equal to `from`. Normally
+  the forwarded block on a forward, otherwise equal to `from` (including a
+  forward in a format the service does not recognise, where it names the
+  forwarder). Normally
   `Name <address>`, but extraction is best effort, so it is untrusted text of
   any shape.
 - `sentAt` — ISO 8601 UTC (`2026-11-13T09:15:00.000Z`): the original's date
