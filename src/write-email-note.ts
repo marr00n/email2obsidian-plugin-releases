@@ -40,8 +40,8 @@ export interface WriteEmailNoteContext {
    * `noteFolder/Subject/Subject.md` alongside `noteFolder/Subject/*` for the
    * files — instead of the note landing under `noteFolder` on its own with
    * its files wherever the Obsidian Vault's attachment setting points.
-   * Undefined means yes, this feature's shipped default; the settings toggle
-   * passes `false` to turn it off.
+   * Undefined means no, the shipped default; the settings toggle passes
+   * `true` to turn it on.
    */
   useAttachmentFolders?: boolean;
 }
@@ -104,7 +104,7 @@ export async function writeEmailNote(
     detail.markdownBody
   );
   const hasAttachments = inline.length > 0 || nonInline.length > 0;
-  const useFolder = (ctx.useAttachmentFolders ?? true) && hasAttachments;
+  const useFolder = ctx.useAttachmentFolders === true && hasAttachments;
 
   // The subject as it becomes a filename only — the title in the note's own
   // frontmatter stays `detail.subject`, untouched.
@@ -114,8 +114,15 @@ export async function writeEmailNote(
 
   const notePath = await claimNotePath(vault, namer, detail, namingSubject, useFolder);
 
-  if (useFolder) {
-    await ensureFolder(vault, dirname(notePath));
+  // Remembered so a failure below can take back a folder this run made, and
+  // only that: a folder that was already there, with a note being rewritten
+  // inside it, is left alone.
+  const createdFolder =
+    useFolder && !vault.getAbstractFileByPath(dirname(notePath))
+      ? dirname(notePath)
+      : undefined;
+  if (createdFolder !== undefined) {
+    await ensureFolder(vault, createdFolder);
   }
 
   // Phase one: the empty note. See the ordering invariant above.
@@ -129,6 +136,9 @@ export async function writeEmailNote(
     // and because its name is taken the next run writes the same email
     // beside it as `-1`. Take it back before the failure goes up.
     await discardEmptyNote(ctx, notePath);
+    if (createdFolder !== undefined) {
+      await discardEmptyFolder(ctx, createdFolder);
+    }
     throw error;
   }
 }
@@ -231,6 +241,26 @@ async function discardEmptyNote(
 }
 
 /**
+ * Undo the per-email folder phase one made, once its note is gone. Kept if
+ * anything is still in it: an attachment that saved before the failure is
+ * the user's to keep, and a note that was not empty stayed put.
+ */
+async function discardEmptyFolder(
+  ctx: WriteEmailNoteContext,
+  folderPath: string
+): Promise<void> {
+  const folder = ctx.vault.getAbstractFileByPath(folderPath);
+  if (!(folder instanceof TFolder) || folder.children.length > 0) return;
+  try {
+    await ctx.fileManager.trashFile(folder);
+  } catch (error) {
+    ctx.report.warn(
+      `Could not remove the empty folder at ${folderPath}: ${(error as Error).message}`
+    );
+  }
+}
+
+/**
  * The frontmatter property every note this plugin writes carries. A file that
  * has it is one of ours and can be rewritten; a file that does not is the
  * user's, whoever put it there.
@@ -291,10 +321,15 @@ async function claimNotePath(
     const folder = vault.getAbstractFileByPath(folderPath);
     if (folder instanceof TFolder) {
       const inner = vault.getAbstractFileByPath(notePathInFolder(candidate));
-      if (inner instanceof TFile && (await isOwnNote(vault, inner))) {
-        return notePathInFolder(candidate);
+      if (inner instanceof TFile) {
+        if (await isOwnNote(vault, inner)) return notePathInFolder(candidate);
+        continue;
       }
-      continue;
+      // A folder of this name with no same-named note inside is not a
+      // per-email folder; it is the user's own. It does not take the flat
+      // name, but this email must not move its files into it either.
+      if (useFolder) continue;
+      return candidate;
     }
     if (folder) continue;
 

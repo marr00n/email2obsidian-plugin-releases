@@ -46,8 +46,8 @@ export interface PipelineSettings {
   /**
    * Whether an email carrying attachments gets its own folder alongside its
    * note, rather than the note under `notesFolder` and its files wherever
-   * the Obsidian Vault's own attachment setting points. Absent means yes,
-   * this feature's shipped default.
+   * the Obsidian Vault's own attachment setting points. Absent means no,
+   * the shipped default.
    */
   useAttachmentFolders?: boolean;
 }

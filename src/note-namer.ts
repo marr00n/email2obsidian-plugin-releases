@@ -127,6 +127,14 @@ function byteLength(text: string): number {
   return bytes;
 }
 
+/** Is `folder` shaped like a per-email folder: `X/` holding `X.md`? */
+function holdsOwnNamedNote(folder: TFolder): boolean {
+  const noteKey = nameKey(`${folder.name}.md`);
+  return folder.children.some(
+    (child) => child instanceof TFile && nameKey(child.name) === noteKey
+  );
+}
+
 /**
  * Shallow, non-recursive: we intentionally skip subfolders to keep scans cheap
  * on large Obsidian Vaults. Notes only ever land directly in `folder`, so a
@@ -146,12 +154,13 @@ function scanFileNames(
     for (const child of target.children) {
       if (child instanceof TFile) {
         names.add(nameKey(child.name));
-      } else if (child instanceof TFolder) {
+      } else if (child instanceof TFolder && holdsOwnNamedNote(child)) {
         // A per-email attachment folder shares its base name with the note
         // inside it (see `write-email-note.ts`): `Invoice/Invoice.md` rather
         // than `Invoice.md`. Marking the name it would have produced as
         // taken keeps a later email with the same subject from landing back
-        // at the top level under a name this folder already answers to.
+        // at the top level under a name this folder already answers to. Any
+        // other subfolder is the user's own and takes no note name.
         names.add(nameKey(`${child.name}.md`));
       }
     }

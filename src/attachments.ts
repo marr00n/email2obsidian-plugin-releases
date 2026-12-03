@@ -24,7 +24,7 @@ export interface SaveAttachmentsOptions {
   sleep?: Sleep;
   /**
    * When set, every file is saved directly into this folder instead of
-   * wherever `fileManager.getAvailablePathForAttachment` would put it \u2014
+   * wherever `fileManager.getAvailablePathForAttachment` would put it —
    * the per-email attachment folder (see `write-email-note.ts`). Undefined
    * keeps the plugin's long-standing behaviour of following the Obsidian
    * Vault's own attachment-location setting.
