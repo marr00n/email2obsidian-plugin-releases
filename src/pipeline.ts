@@ -14,6 +14,7 @@ import {
   tallyMarkers,
   type MarkerCount,
 } from './receive-policy';
+import { DEFAULT_SUBJECT_PREFIXES, usableSubjectPrefixConfig } from './subject-prefixes';
 
 export interface PipelineSettings {
   apiKey: string;
@@ -27,11 +28,17 @@ export interface PipelineSettings {
   /** Whether Unmarked Email is claimed. Absent means yes, as it always was. */
   receiveUnmarked?: boolean;
   /**
+   * Whether `subjectPrefixStrip` is applied at all. Absent means yes, the
+   * default; `false` names files from the full subject.
+   */
+  subjectPrefixStripEnabled?: boolean;
+  /**
    * Comma-separated literal prefixes, or (with `subjectPrefixIsRegex`) a
    * regex source, stripped off the start of the subject before it becomes a
    * filename. Mirrors the settings fields directly so this interface stays
-   * what `Email2ObsidianSettings` already is; `writeEmailNote` is the one
-   * place that turns the pair into a `SubjectPrefixConfig`.
+   * what `Email2ObsidianSettings` already is; `runSync` turns them into the
+   * `SubjectPrefixConfig` each note is named with. Absent means the default
+   * list.
    */
   subjectPrefixStrip?: string;
   /** See `subjectPrefixStrip`. */
@@ -166,10 +173,16 @@ export async function runSync(opts: SyncOptions): Promise<SyncResult> {
       client.downloadAttachment(id, expectedFileName),
     report,
     sleep: opts.sleep,
-    subjectPrefixStrip: {
-      value: settings.subjectPrefixStrip,
-      useRegex: settings.subjectPrefixIsRegex,
-    },
+    subjectPrefixStrip:
+      settings.subjectPrefixStripEnabled === false
+        ? undefined
+        : usableSubjectPrefixConfig(
+            {
+              value: settings.subjectPrefixStrip ?? DEFAULT_SUBJECT_PREFIXES,
+              useRegex: settings.subjectPrefixIsRegex,
+            },
+            (msg) => report.warn(msg)
+          ),
   };
 
   // Flipped by a worker the instant it hits a 429; read back by the pool

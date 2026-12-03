@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { parsePrefixList, stripSubjectPrefixes } from '../src/subject-prefixes';
+import {
+  DEFAULT_SUBJECT_PREFIXES,
+  parsePrefixList,
+  stripSubjectPrefixes,
+} from '../src/subject-prefixes';
 
 describe('parsePrefixList', () => {
   it('splits on commas and trims whitespace', () => {
@@ -89,5 +93,20 @@ describe('stripSubjectPrefixes (regex)', () => {
       useRegex: true,
     });
     expect(result).toBe('Invoice RE: December');
+  });
+});
+
+describe('stripSubjectPrefixes (default list)', () => {
+  const config = { value: DEFAULT_SUBJECT_PREFIXES };
+
+  it('strips the reply and forward markers common mail clients add', () => {
+    expect(stripSubjectPrefixes('Re: Invoice', config)).toBe('Invoice');
+    expect(stripSubjectPrefixes('FW: Invoice', config)).toBe('Invoice');
+    expect(stripSubjectPrefixes('Fwd: Re: Invoice', config)).toBe('Invoice');
+  });
+
+  it('leaves words that merely start with the same letters alone', () => {
+    expect(stripSubjectPrefixes('Review notes', config)).toBe('Review notes');
+    expect(stripSubjectPrefixes('Fwiw, a thought', config)).toBe('Fwiw, a thought');
   });
 });

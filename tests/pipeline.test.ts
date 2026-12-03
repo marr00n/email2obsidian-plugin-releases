@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 
 import { runSync, type PipelineSettings } from '../src/pipeline';
 import { createE2oClient } from '../src/api';
-import { createSyncReport } from '../src/sync-report';
+import { createSyncReport, silentSyncReport } from '../src/sync-report';
+import { DEFAULT_SUBJECT_PREFIXES } from '../src/subject-prefixes';
 import { Vault, Plugin, App, TFile } from 'obsidian';
 import { createFakeHttp, jsonResponse, binaryResponse, type FakeRoute } from './fake-http';
 
@@ -451,6 +452,91 @@ describe('pipeline runSync', () => {
     );
 
     warnSpy.mockRestore();
+  });
+});
+
+describe('pipeline runSync subject prefix stripping', () => {
+  const stream = (): WireEmail[] => [{ id: 1, subject: 'RE: Fwd: Invoice', vault: null }];
+
+  it('strips prefixes from the filename on a fresh install, keeping the full subject as the title', async () => {
+    const vault = new Vault();
+    const plugin = new Plugin(new App(vault));
+    const server = fakeServer([stream()]);
+
+    await runSync({
+      mode: 'fetch-new',
+      settings: settings({
+        subjectPrefixStripEnabled: true,
+        subjectPrefixStrip: DEFAULT_SUBJECT_PREFIXES,
+      }),
+      vault,
+      plugin,
+      client: createE2oClient({ apiKey: 'k', http: server.http }),
+    });
+
+    expect(noteExists(vault, 'Notes/Invoice.md')).toBe(true);
+    expect(noteText(vault, 'Notes/Invoice.md')).toContain('title: "RE: Fwd: Invoice"');
+  });
+
+  it('strips with the default list when the settings carry no list at all', async () => {
+    const vault = new Vault();
+    const plugin = new Plugin(new App(vault));
+    const server = fakeServer([stream()]);
+
+    await runSync({
+      mode: 'fetch-new',
+      settings: settings(),
+      vault,
+      plugin,
+      client: createE2oClient({ apiKey: 'k', http: server.http }),
+    });
+
+    expect(noteExists(vault, 'Notes/Invoice.md')).toBe(true);
+  });
+
+  it('warns once per sync, not once per email, about an invalid pattern', async () => {
+    const vault = new Vault();
+    const plugin = new Plugin(new App(vault));
+    const server = fakeServer([
+      [
+        { id: 2, subject: 'RE: One', vault: null },
+        { id: 1, subject: 'RE: Two', vault: null },
+      ],
+    ]);
+    const warnings: string[] = [];
+    const report = { ...silentSyncReport(), warn: (msg: string) => warnings.push(msg) };
+
+    await runSync({
+      mode: 'fetch-new',
+      settings: settings({ subjectPrefixStrip: '(unclosed', subjectPrefixIsRegex: true }),
+      vault,
+      plugin,
+      client: createE2oClient({ apiKey: 'k', http: server.http }),
+      report,
+    });
+
+    expect(warnings.filter((w) => w.includes('not a valid regular expression'))).toHaveLength(1);
+    expect(noteExists(vault, 'Notes/RE- One.md')).toBe(true);
+  });
+
+  it('names the file from the full subject when the switch is off, keeping the list', async () => {
+    const vault = new Vault();
+    const plugin = new Plugin(new App(vault));
+    const server = fakeServer([stream()]);
+
+    await runSync({
+      mode: 'fetch-new',
+      settings: settings({
+        subjectPrefixStripEnabled: false,
+        subjectPrefixStrip: 'Re:, Fwd:, Fw:',
+      }),
+      vault,
+      plugin,
+      client: createE2oClient({ apiKey: 'k', http: server.http }),
+    });
+
+    expect(noteExists(vault, 'Notes/RE- Fwd- Invoice.md')).toBe(true);
+    expect(noteExists(vault, 'Notes/Invoice.md')).toBe(false);
   });
 });
 
