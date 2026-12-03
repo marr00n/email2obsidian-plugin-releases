@@ -69,10 +69,10 @@ export interface Email2ObsidianSettings {
   /** Treat `subjectPrefixStrip` as a regex source rather than a list. */
   subjectPrefixIsRegex: boolean;
   /**
-   * Whether an email carrying attachments gets its own folder \u2014 the note
-   * and its files together under `notesFolder/Subject/` \u2014 rather than the
+   * Whether an email carrying attachments gets its own folder — the note
+   * and its files together under `notesFolder/Subject/` — rather than the
    * note alone under `notesFolder` and its files wherever the Obsidian
-   * Vault's own attachment setting points.
+   * Vault's own attachment setting points. Off by default.
    */
   useAttachmentFolders: boolean;
   /** What the last fetch turned away, so settings can say so between runs. */
@@ -106,7 +106,7 @@ const DEFAULT_SETTINGS: Email2ObsidianSettings = {
   subjectPrefixStripEnabled: true,
   subjectPrefixStrip: DEFAULT_SUBJECT_PREFIXES,
   subjectPrefixIsRegex: false,
-  useAttachmentFolders: true,
+  useAttachmentFolders: false,
   lastDeclined: [],
   starterSignatureSeen: false,
 };
@@ -1008,8 +1008,8 @@ function normalizeSettings(
         ? merged.subjectPrefixStrip
         : DEFAULT_SETTINGS.subjectPrefixStrip,
     subjectPrefixIsRegex: Boolean(merged.subjectPrefixIsRegex),
-    // Absent means yes \u2014 an install upgrading into this feature gets the
-    // per-email folder unless it opts back out.
+    // Absent means no: an install upgrading into this feature keeps its
+    // attachments where they have always gone until the user turns it on.
     useAttachmentFolders: merged.useAttachmentFolders === undefined
       ? DEFAULT_SETTINGS.useAttachmentFolders
       : Boolean(merged.useAttachmentFolders),

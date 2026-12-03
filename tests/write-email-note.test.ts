@@ -90,47 +90,18 @@ describe('writeEmailNote', () => {
       })
     );
 
-    // Attachments mean this email gets its own folder: the note and its
-    // files all land inside `Notes/Hello/`, named after the note itself.
-    expect(result.notePath).toBe('Notes/Hello/Hello.md');
+    expect(result.notePath).toBe('Notes/Hello.md');
     expect(result.attachmentErrors).toEqual([]);
 
-    expect(vault.getAbstractFileByPath('Notes/Hello/doc.txt')).toBeTruthy();
-    expect(vault.getAbstractFileByPath('Notes/Hello/inline-1-0.txt')).toBeTruthy();
+    expect(vault.getAbstractFileByPath('Notes/doc.txt')).toBeTruthy();
+    expect(vault.getAbstractFileByPath('Notes/inline-1-0.txt')).toBeTruthy();
 
     const text = noteText(vault, result.notePath);
     expect(text).toContain('title: "Hello"');
     expect(text).toContain('email2obsidianID: 1');
-    expect(text).toContain('![[Notes/Hello/inline-1-0.txt]]');
+    expect(text).toContain('![[Notes/inline-1-0.txt]]');
     expect(text).toContain('## Email Attachments');
-    expect(text).toContain('- [doc.txt](Notes/Hello/doc.txt)');
-  });
-
-  it('leaves a note without attachments at the top level, untouched by the folder feature', async () => {
-    const { ctx, vault } = await makeContext();
-
-    const result = await writeEmailNote(ctx, email());
-
-    expect(result.notePath).toBe('Notes/Hello.md');
-    expect(vault.getAbstractFileByPath('Notes/Hello')).toBeNull();
-  });
-
-  it('turning the setting off keeps the note and its files at the top level, as before the feature', async () => {
-    const { ctx, vault } = await makeContext({ 10: 'doc contents' });
-    const flat: WriteEmailNoteContext = { ...ctx, useAttachmentFolders: false };
-
-    const result = await writeEmailNote(
-      flat,
-      email({
-        markdownBody: 'Body ![](data:text/plain;base64,QQ==)',
-        attachments: [attachment({ id: 10, fileName: 'doc.txt' })],
-      })
-    );
-
-    expect(result.notePath).toBe('Notes/Hello.md');
-    expect(vault.getAbstractFileByPath('Notes/doc.txt')).toBeTruthy();
-    expect(vault.getAbstractFileByPath('Notes/inline-1-0.txt')).toBeTruthy();
-    expect(vault.getAbstractFileByPath('Notes/Hello')).toBeNull();
+    expect(text).toContain('- [doc.txt](Notes/doc.txt)');
   });
 
   it('strips a configured subject prefix from the filename, but not from the frontmatter title', async () => {
@@ -176,10 +147,9 @@ describe('writeEmailNote', () => {
 
     expect(result.attachmentErrors).toEqual([]);
     // Both save paths — downloaded attachment and inline data URI — resolved
-    // relative to the note's own per-email folder rather than failing or
-    // landing at the root.
-    expect(vault.getAbstractFileByPath('Notes/Hello/doc.txt')).toBeTruthy();
-    expect(vault.getAbstractFileByPath('Notes/Hello/inline-1-0.txt')).toBeTruthy();
+    // relative to the note's folder rather than failing or landing at the root.
+    expect(vault.getAbstractFileByPath('Notes/doc.txt')).toBeTruthy();
+    expect(vault.getAbstractFileByPath('Notes/inline-1-0.txt')).toBeTruthy();
     expect(vault.getAbstractFileByPath('doc.txt')).toBeNull();
   });
 
@@ -237,12 +207,12 @@ describe('writeEmailNote', () => {
     ]);
 
     const text = noteText(vault, result.notePath);
-    expect(vault.getAbstractFileByPath('Notes/Hello/ok.txt')).toBeTruthy();
+    expect(vault.getAbstractFileByPath('Notes/ok.txt')).toBeTruthy();
     // The failed download is named without a link: a link to a file that
     // does not exist makes Obsidian create an empty note when clicked. The
     // failed inline placeholder is left in the body as it arrived.
     expect(text).toContain('- gone.txt (could not be downloaded)');
-    expect(text).not.toContain('](Notes/Hello/gone.txt)');
+    expect(text).not.toContain('](Notes/gone.txt)');
     expect(text).toContain('![](data:image/png;base64,****)');
   });
 
@@ -266,8 +236,8 @@ describe('writeEmailNote', () => {
     const text = noteText(vault, result.notePath);
     expect(text).not.toContain('inline.png');
     // ...and the non-inline one is listed, not embedded.
-    expect(text).toContain('- [doc.txt](Notes/Hello/doc.txt)');
-    expect(text).not.toContain('![[Notes/Hello/doc.txt]]');
+    expect(text).toContain('- [doc.txt](Notes/doc.txt)');
+    expect(text).not.toContain('![[Notes/doc.txt]]');
   });
 
   // Apple Mail and Outlook mark PDFs as inline. The body never embeds a PDF,
@@ -287,8 +257,8 @@ describe('writeEmailNote', () => {
     );
 
     expect(downloadCalls).toEqual([20]);
-    expect(vault.getAbstractFileByPath('Notes/Hello/brief.pdf')).toBeTruthy();
-    expect(noteText(vault, result.notePath)).toContain('- [brief.pdf](Notes/Hello/brief.pdf)');
+    expect(vault.getAbstractFileByPath('Notes/brief.pdf')).toBeTruthy();
+    expect(noteText(vault, result.notePath)).toContain('- [brief.pdf](Notes/brief.pdf)');
   });
 
   it('downloads an inline image when the body embeds nothing', async () => {
@@ -306,7 +276,7 @@ describe('writeEmailNote', () => {
     );
 
     expect(downloadCalls).toEqual([21]);
-    expect(noteText(vault, result.notePath)).toContain('- [photo.png](Notes/Hello/photo.png)');
+    expect(noteText(vault, result.notePath)).toContain('- [photo.png](Notes/photo.png)');
   });
 });
 
@@ -403,10 +373,8 @@ describe('writeEmailNote when the fill-in step fails', () => {
     ).rejects.toMatchObject({ code: 'rate-limited' });
 
     // Left there, it would be a blank note in the inbox for ever, and the
-    // next run would write this email beside it as `Hello-1.md`. The
-    // attachment means this email got its own folder, so that is where the
-    // placeholder was.
-    expect(vault.getAbstractFileByPath('Notes/Hello/Hello.md')).toBeNull();
+    // next run would write this email beside it as `Hello-1.md`.
+    expect(vault.getAbstractFileByPath('Notes/Hello.md')).toBeNull();
   });
 
   it('leaves a note alone if something else has written to it in the meantime', async () => {
@@ -414,7 +382,7 @@ describe('writeEmailNote when the fill-in step fails', () => {
     const failing: WriteEmailNoteContext = {
       ...ctx,
       downloadAttachment: async () => {
-        const placeholder = vault.getAbstractFileByPath('Notes/Hello/Hello.md') as TFile;
+        const placeholder = vault.getAbstractFileByPath('Notes/Hello.md') as TFile;
         placeholder.text = 'Someone else got here first.';
         throw new ApiError('rate-limited', 'slow down', 429);
       },
@@ -425,7 +393,7 @@ describe('writeEmailNote when the fill-in step fails', () => {
       writeEmailNote(failing, email({ attachments: [attachment({ id: 10 })] }))
     ).rejects.toMatchObject({ code: 'rate-limited' });
 
-    expect(noteText(vault, 'Notes/Hello/Hello.md')).toBe('Someone else got here first.');
+    expect(noteText(vault, 'Notes/Hello.md')).toBe('Someone else got here first.');
   });
 });
 
@@ -532,5 +500,192 @@ describe('writeEmailNote and a forwarded image wrapped in a link', () => {
     const text = noteText(vault, result.notePath);
     expect(text).toContain('[![[Notes/scan.png]]](Notes/doc.pdf)');
     expect(text).not.toContain('cid:');
+  });
+});
+
+describe('writeEmailNote with "Give attachments their own folder" on', () => {
+  async function folderContext(downloaded: Record<number, string> = {}) {
+    const made = await makeContext(downloaded);
+    const ctx: WriteEmailNoteContext = { ...made.ctx, useAttachmentFolders: true };
+    return { ctx, vault: made.vault };
+  }
+
+  it('is off by default: an email with attachments lands flat, as before the feature', async () => {
+    const { ctx, vault } = await makeContext({ 10: 'doc contents' });
+
+    const result = await writeEmailNote(
+      ctx,
+      email({ attachments: [attachment({ id: 10, fileName: 'doc.txt' })] })
+    );
+
+    expect(result.notePath).toBe('Notes/Hello.md');
+    expect(vault.getAbstractFileByPath('Notes/doc.txt')).toBeTruthy();
+    expect(vault.getAbstractFileByPath('Notes/Hello')).toBeNull();
+  });
+
+  it('saves the note and both kinds of attachment together in a folder named after the note', async () => {
+    const { ctx, vault } = await folderContext({ 10: 'doc contents' });
+
+    const result = await writeEmailNote(
+      ctx,
+      email({
+        markdownBody: 'Body ![](data:text/plain;base64,QQ==)',
+        attachments: [attachment({ id: 10, fileName: 'doc.txt' })],
+      })
+    );
+
+    expect(result.notePath).toBe('Notes/Hello/Hello.md');
+    expect(result.attachmentErrors).toEqual([]);
+    expect(vault.getAbstractFileByPath('Notes/Hello/doc.txt')).toBeTruthy();
+    expect(vault.getAbstractFileByPath('Notes/Hello/inline-1-0.txt')).toBeTruthy();
+
+    const text = noteText(vault, result.notePath);
+    expect(text).toContain('email2obsidianID: 1');
+    expect(text).toContain('![[Notes/Hello/inline-1-0.txt]]');
+    expect(text).toContain('- [doc.txt](Notes/Hello/doc.txt)');
+  });
+
+  it('leaves a note without attachments at the top level', async () => {
+    const { ctx, vault } = await folderContext();
+
+    const result = await writeEmailNote(ctx, email());
+
+    expect(result.notePath).toBe('Notes/Hello.md');
+    expect(vault.getAbstractFileByPath('Notes/Hello')).toBeNull();
+  });
+
+  it('points cid: links from a forwarded email at the files in the per-email folder', async () => {
+    const { ctx, vault } = await folderContext({ 20: 'png bytes', 21: 'pdf bytes' });
+
+    const result = await writeEmailNote(
+      ctx,
+      email({
+        markdownBody: '![](cid:img@x)\n\n[Rechnung Nr 12.pdf](cid:pdf@x)',
+        attachments: [
+          attachment({
+            id: 20,
+            fileName: 'scan.png',
+            mimeType: 'image/png',
+            isInline: true,
+            contentId: 'img@x',
+          }),
+          attachment({
+            id: 21,
+            fileName: 'Rechnung Nr 12.pdf',
+            mimeType: 'application/pdf',
+            isInline: true,
+            contentId: 'pdf@x',
+          }),
+        ],
+      })
+    );
+
+    expect(result.notePath).toBe('Notes/Hello/Hello.md');
+    expect(vault.getAbstractFileByPath('Notes/Hello/scan.png')).toBeTruthy();
+    const text = noteText(vault, result.notePath);
+    expect(text).toContain('![[Notes/Hello/scan.png]]');
+    expect(text).toContain('[Rechnung Nr 12.pdf](Notes/Hello/Rechnung%20Nr%2012.pdf)');
+    expect(text).not.toContain('cid:');
+  });
+
+  // As in the late-file tests above: a note that appears after the namer
+  // scanned the folder, so only the claim step can find it.
+  const OWN_NOTE = ['---', 'title: "Hello"', 'email2obsidianID: 1', '---', '', 'Older body'].join('\n');
+
+  it('rewrites its own note found inside a per-email folder rather than writing a twin', async () => {
+    const { ctx, vault } = await folderContext({ 10: 'doc' });
+    await vault.createFolder('Notes/Hello');
+    await vault.create('Notes/Hello/Hello.md', OWN_NOTE);
+
+    const result = await writeEmailNote(
+      ctx,
+      email({ markdownBody: 'Newer body', attachments: [attachment({ id: 10, fileName: 'doc.txt' })] })
+    );
+
+    expect(result.notePath).toBe('Notes/Hello/Hello.md');
+    expect(noteText(vault, 'Notes/Hello/Hello.md')).toContain('Newer body');
+  });
+
+  it('rewrites its own flat note where it is, rather than moving it into a folder', async () => {
+    const { ctx, vault } = await folderContext({ 10: 'doc' });
+    await vault.create('Notes/Hello.md', OWN_NOTE);
+
+    const result = await writeEmailNote(
+      ctx,
+      email({ markdownBody: 'Newer body', attachments: [attachment({ id: 10, fileName: 'doc.txt' })] })
+    );
+
+    expect(result.notePath).toBe('Notes/Hello.md');
+    expect(noteText(vault, 'Notes/Hello.md')).toContain('Newer body');
+    expect(vault.getAbstractFileByPath('Notes/Hello/Hello.md')).toBeNull();
+  });
+
+  it('with the setting off, rewrites its own note found inside a per-email folder', async () => {
+    const { ctx, vault } = await makeContext();
+    await vault.createFolder('Notes/Hello');
+    await vault.create('Notes/Hello/Hello.md', OWN_NOTE);
+
+    const result = await writeEmailNote(ctx, email({ markdownBody: 'Newer body' }));
+
+    expect(result.notePath).toBe('Notes/Hello/Hello.md');
+    expect(vault.getAbstractFileByPath('Notes/Hello.md')).toBeNull();
+  });
+
+  it('counts an existing per-email folder as taking its note name', async () => {
+    const { ctx, vault } = await makeContext();
+    await vault.createFolder('Notes/Invoice');
+    await vault.create('Notes/Invoice/Invoice.md', OWN_NOTE);
+
+    const result = await writeEmailNote(
+      { ...ctx, namer: await openNoteNames(vault, NOTE_FOLDER) },
+      email({ id: 2, subject: 'Invoice' })
+    );
+
+    expect(result.notePath).toBe('Notes/Invoice-1.md');
+  });
+
+  it("does not let the user's own subfolder take a note name", async () => {
+    const { ctx, vault } = await makeContext();
+    await vault.createFolder('Notes/Receipts');
+    await vault.create('Notes/Receipts/March.pdf', '');
+
+    const result = await writeEmailNote(
+      { ...ctx, useAttachmentFolders: true, namer: await openNoteNames(vault, NOTE_FOLDER) },
+      email({ subject: 'Receipts' })
+    );
+
+    expect(result.notePath).toBe('Notes/Receipts.md');
+  });
+
+  it("never moves an email's files into the user's own folder of the same name", async () => {
+    const { ctx, vault } = await makeContext({ 10: 'doc' });
+    await vault.createFolder('Notes/Receipts');
+    await vault.create('Notes/Receipts/March.pdf', '');
+
+    const result = await writeEmailNote(
+      { ...ctx, useAttachmentFolders: true, namer: await openNoteNames(vault, NOTE_FOLDER) },
+      email({ subject: 'Receipts', attachments: [attachment({ id: 10, fileName: 'doc.txt' })] })
+    );
+
+    expect(result.notePath).toBe('Notes/Receipts-1/Receipts-1.md');
+    expect(vault.getAbstractFileByPath('Notes/Receipts/doc.txt')).toBeNull();
+  });
+
+  it('takes back the per-email folder it made when the fill-in step fails', async () => {
+    const { ctx, vault } = await folderContext();
+    const failing: WriteEmailNoteContext = {
+      ...ctx,
+      downloadAttachment: () => {
+        throw new ApiError('rate-limited', 'slow down', 429);
+      },
+      sleep: async () => {},
+    };
+
+    await expect(
+      writeEmailNote(failing, email({ attachments: [attachment({ id: 10 })] }))
+    ).rejects.toMatchObject({ code: 'rate-limited' });
+
+    expect(vault.getAbstractFileByPath('Notes/Hello/Hello.md')).toBeNull();
+    expect(vault.getAbstractFileByPath('Notes/Hello')).toBeNull();
   });
 });

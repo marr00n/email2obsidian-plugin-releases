@@ -61,6 +61,13 @@ describe('main normalization helpers', () => {
     expect(normalized.starterSignatureSeen).toBe(false);
   });
 
+  it('leaves per-email attachment folders off for an install that has never seen the setting', () => {
+    expect(normalizeSettings({ apiKey: 'k' }).useAttachmentFolders).toBe(false);
+    expect(
+      normalizeSettings({ apiKey: 'k', useAttachmentFolders: true }).useAttachmentFolders
+    ).toBe(true);
+  });
+
   it('turns subject prefix stripping on, with the default list, for an install that has never seen it', () => {
     const normalized = normalizeSettings({ apiKey: 'k' });
 
