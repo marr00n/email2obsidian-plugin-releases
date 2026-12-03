@@ -11,6 +11,7 @@ export default defineConfig([
       "**/*.spec.*",
       "dist/**",
       ".git/**",
+      ".claude/**",
       ".vscode/**",
       "Plan/**",
       "node_modules/**",
