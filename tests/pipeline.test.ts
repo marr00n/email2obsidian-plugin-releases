@@ -301,7 +301,7 @@ describe('pipeline runSync', () => {
     expect(text).toContain('email2obsidianID: 1');
     expect(text).toContain('[doc.txt](Notes/Hi/doc.txt)');
 
-    // fetch log written
+    // Fetch Ledger written
     const stored = (await plugin.loadData()) as { 'fetch-log'?: Record<string, unknown> };
     expect(stored['fetch-log']).toHaveProperty('1');
   });

@@ -1,4 +1,5 @@
-import { normalizePath, Vault } from 'obsidian';
+import { normalizePath, TFolder, Vault } from 'obsidian';
+import type { TAbstractFile } from 'obsidian';
 import { isRootPath, joinPosix } from './path-utils';
 
 /**
@@ -61,4 +62,21 @@ export async function ensureFolder(vault: Vault, folder: string): Promise<void> 
       throw error;
     }
   }
+}
+
+/** The folder at `path` (`''` or `'.'` for the Vault root), or null. */
+export function folderAt(vault: Vault, path: string): TFolder | null {
+  const found = isRootPath(path) ? vault.getRoot() : vault.getAbstractFileByPath(path);
+  return found instanceof TFolder ? found : null;
+}
+
+/**
+ * The child of `folder` named `name`, ignoring letter case. Obsidian's own
+ * lookups match case exactly, but the disks under macOS and Windows vaults do
+ * not, so `receipts/` and `Receipts/` are one folder there: a path chosen by
+ * an exact-case check alone can land inside something that already exists.
+ */
+export function childIgnoringCase(folder: TFolder, name: string): TAbstractFile | null {
+  const key = name.normalize('NFC').toLowerCase();
+  return folder.children.find((child) => child.name.normalize('NFC').toLowerCase() === key) ?? null;
 }

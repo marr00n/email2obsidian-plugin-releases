@@ -44,6 +44,12 @@ export interface OpenNoteNamesOptions {
    * through the sync's one seam instead.
    */
   warn?: (msg: string, ...details: unknown[]) => void;
+  /**
+   * Whether "Give attachments their own folder" is on. Only then does a
+   * subfolder shaped like a per-email folder (`X/` holding `X.md`) take the
+   * note name `X`; with it off, folders take no names, exactly as before.
+   */
+  perEmailFolders?: boolean;
 }
 
 /**
@@ -56,7 +62,7 @@ export async function openNoteNames(
   options: OpenNoteNamesOptions = {}
 ): Promise<NoteNamer> {
   const warn = options.warn ?? prefixedWarn;
-  const taken = scanFileNames(vault, folder, warn);
+  const taken = scanFileNames(vault, folder, options.perEmailFolders === true, warn);
 
   return {
     reserve(subject: string, createdAt: string): string {
@@ -136,13 +142,15 @@ function holdsOwnNamedNote(folder: TFolder): boolean {
 }
 
 /**
- * Shallow, non-recursive: we intentionally skip subfolders to keep scans cheap
- * on large Obsidian Vaults. Notes only ever land directly in `folder`, so a
- * deeper scan would cost more without changing a single name.
+ * Shallow: subfolders are not walked, to keep scans cheap on large Obsidian
+ * Vaults. A note lands either directly in `folder` or, with per-email folders
+ * on, one level down as `X/X.md`, so looking one level into each subfolder
+ * for that one name is as deep as a name can be decided.
  */
 function scanFileNames(
   vault: Vault,
   folder: string,
+  perEmailFolders: boolean,
   warn: (msg: string, ...details: unknown[]) => void
 ): Set<string> {
   const names = new Set<string>();
@@ -154,13 +162,16 @@ function scanFileNames(
     for (const child of target.children) {
       if (child instanceof TFile) {
         names.add(nameKey(child.name));
-      } else if (child instanceof TFolder && holdsOwnNamedNote(child)) {
+      } else if (perEmailFolders && child instanceof TFolder && holdsOwnNamedNote(child)) {
         // A per-email attachment folder shares its base name with the note
         // inside it (see `write-email-note.ts`): `Invoice/Invoice.md` rather
         // than `Invoice.md`. Marking the name it would have produced as
         // taken keeps a later email with the same subject from landing back
         // at the top level under a name this folder already answers to. Any
-        // other subfolder is the user's own and takes no note name.
+        // other subfolder is the user's own and takes no note name. With the
+        // setting on, a user's folder note (`Projects/Projects.md`) takes its
+        // name too: it cannot be told apart without reading it, and a `-1`
+        // is the safe side.
         names.add(nameKey(`${child.name}.md`));
       }
     }

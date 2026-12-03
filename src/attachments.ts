@@ -1,5 +1,6 @@
 /* global setTimeout */
 import { Vault, TFile, FileManager } from 'obsidian';
+import { childIgnoringCase, folderAt } from './note-folder';
 import { ApiError } from './api';
 import type { AttachmentDownload, AttachmentMeta, DownloadAttachment } from './api';
 import { basename, extname, joinPosix } from './path-utils';
@@ -151,13 +152,17 @@ export async function saveBinaryData(opts: {
 function getAvailablePathInFolder(vault: Vault, folder: string, fileName: string): string {
   const ext = extname(fileName);
   const base = basename(fileName, ext);
-  let candidate = joinPosix(folder, fileName);
+  const target = folderAt(vault, folder);
+  // Ignoring case: `Scan.PDF` and `scan.pdf` are one file on the disks under
+  // macOS and Windows vaults.
+  const taken = (name: string) => target !== null && childIgnoringCase(target, name) !== null;
+  let name = fileName;
   let suffix = 1;
-  while (vault.getAbstractFileByPath(candidate)) {
-    candidate = joinPosix(folder, `${base} ${suffix}${ext}`);
+  while (taken(name)) {
+    name = `${base} ${suffix}${ext}`;
     suffix += 1;
   }
-  return candidate;
+  return joinPosix(folder, name);
 }
 
 /**

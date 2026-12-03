@@ -467,7 +467,7 @@ class Email2ObsidianSettingTab extends PluginSettingTab {
     );
     notesFolderDesc.appendChild(document.createElement('br'));
     notesFolderDesc.append(
-      "Leave blank for vault root. See 'Give attachments their own folder' below for where email attachments land."
+      "Leave blank for vault root. Email attachments follow your vault's default settings, unless 'Give attachments their own folder' below is on."
     );
 
     new Setting(containerEl)
@@ -492,6 +492,18 @@ class Email2ObsidianSettingTab extends PluginSettingTab {
             },
           }
         );
+      });
+
+    new Setting(containerEl)
+      .setName('Give attachments their own folder')
+      .setDesc(
+        'When an email arrives with attachments, save the note and its attachments together in a folder named after the note, instead of your vault\u2019s default attachment location. Emails with no attachments are unaffected.'
+      )
+      .addToggle((toggle) => {
+        toggle.setValue(this.plugin.settings.useAttachmentFolders);
+        toggle.onChange(async (value) => {
+          await this.plugin.updateSettings({ useAttachmentFolders: value });
+        });
       });
 
     let prefixText: TextComponent | null = null;
@@ -553,18 +565,6 @@ class Email2ObsidianSettingTab extends PluginSettingTab {
       });
 
     syncPrefixControls(this.plugin.settings.subjectPrefixStripEnabled);
-
-    new Setting(containerEl)
-      .setName('Give attachments their own folder')
-      .setDesc(
-        'When an email arrives with attachments, save the note and its attachments together in a folder named after the note, instead of your vault\u2019s default attachment location. Emails with no attachments are unaffected.'
-      )
-      .addToggle((toggle) => {
-        toggle.setValue(this.plugin.settings.useAttachmentFolders);
-        toggle.onChange(async (value) => {
-          await this.plugin.updateSettings({ useAttachmentFolders: value });
-        });
-      });
 
     new Setting(containerEl)
       .setHeading()
@@ -1008,11 +1008,9 @@ function normalizeSettings(
         ? merged.subjectPrefixStrip
         : DEFAULT_SETTINGS.subjectPrefixStrip,
     subjectPrefixIsRegex: Boolean(merged.subjectPrefixIsRegex),
-    // Absent means no: an install upgrading into this feature keeps its
+    // Absent means off: an install upgrading into this feature keeps its
     // attachments where they have always gone until the user turns it on.
-    useAttachmentFolders: merged.useAttachmentFolders === undefined
-      ? DEFAULT_SETTINGS.useAttachmentFolders
-      : Boolean(merged.useAttachmentFolders),
+    useAttachmentFolders: Boolean(merged.useAttachmentFolders),
     lastDeclined: normalizeMarkerCounts(merged.lastDeclined),
     starterSignatureSeen: Boolean(merged.starterSignatureSeen),
     lastRunAt:

@@ -10,7 +10,7 @@ import { cidKey, referencedCids, renderEmailMarkdown } from './helpers';
 import type { NoteNamer } from './note-namer';
 import type { SyncReport } from './sync-report';
 import { stripSubjectPrefixes, type SubjectPrefixConfig } from './subject-prefixes';
-import { ensureFolder } from './note-folder';
+import { childIgnoringCase, ensureFolder, folderAt } from './note-folder';
 import { basename, dirname, extname, joinPosix } from './path-utils';
 
 /** What one email-to-note job needs from its caller. */
@@ -103,7 +103,10 @@ export async function writeEmailNote(
     detail.attachments,
     detail.markdownBody
   );
-  const hasAttachments = inline.length > 0 || nonInline.length > 0;
+  // Data-URI images in the body are saved as files too, even with no
+  // attachment metadata behind them, so they count.
+  const hasAttachments =
+    inline.length > 0 || nonInline.length > 0 || hasDataUriEmbed(detail.markdownBody);
   const useFolder = ctx.useAttachmentFolders === true && hasAttachments;
 
   // The subject as it becomes a filename only — the title in the note's own
@@ -112,24 +115,37 @@ export async function writeEmailNote(
     ? stripSubjectPrefixes(detail.subject, ctx.subjectPrefixStrip, (msg) => ctx.report.warn(msg))
     : detail.subject;
 
-  const notePath = await claimNotePath(vault, namer, detail, namingSubject, useFolder);
+  const { notePath, attachmentFolder } = await claimNotePath(
+    vault,
+    namer,
+    detail,
+    namingSubject,
+    useFolder
+  );
 
   // Remembered so a failure below can take back a folder this run made, and
   // only that: a folder that was already there, with a note being rewritten
   // inside it, is left alone.
   const createdFolder =
-    useFolder && !vault.getAbstractFileByPath(dirname(notePath))
-      ? dirname(notePath)
+    attachmentFolder !== undefined && !vault.getAbstractFileByPath(attachmentFolder)
+      ? attachmentFolder
       : undefined;
-  if (createdFolder !== undefined) {
-    await ensureFolder(vault, createdFolder);
-  }
-
-  // Phase one: the empty note. See the ordering invariant above.
-  await writeOrCreateNote(vault, notePath, '');
 
   try {
-    return await fillNote(ctx, detail, notePath, { inline, nonInline }, useFolder);
+    if (createdFolder !== undefined) {
+      await ensureFolder(vault, createdFolder);
+    }
+    // Phase one: the empty note. See the ordering invariant above.
+    await writeOrCreateNote(vault, notePath, '');
+  } catch (error) {
+    if (createdFolder !== undefined) {
+      await discardEmptyFolder(ctx, createdFolder);
+    }
+    throw error;
+  }
+
+  try {
+    return await fillNote(ctx, detail, notePath, { inline, nonInline }, attachmentFolder);
   } catch (error) {
     // Phase two never ran, so the note is still the empty placeholder phase
     // one made. Left there it is a blank note in the user's inbox for ever,
@@ -143,6 +159,11 @@ export async function writeEmailNote(
   }
 }
 
+/** Does the body carry an image as a `data:` URI, which the inline saver turns into a file? */
+function hasDataUriEmbed(markdownBody: string): boolean {
+  return /!\[[^\]]*\]\(\s*data:/i.test(markdownBody);
+}
+
 /**
  * Phase two: everything that happens once the empty note exists — the files,
  * the render, and the contents written into the note phase one created.
@@ -152,18 +173,15 @@ async function fillNote(
   detail: EmailDetail,
   notePath: string,
   attachments: { inline: AttachmentMeta[]; nonInline: AttachmentMeta[] },
-  useFolder: boolean
+  attachmentFolder: string | undefined
 ): Promise<WriteEmailNoteResult> {
   const { vault, fileManager, downloadAttachment, report, sleep } = ctx;
   const { inline, nonInline } = attachments;
 
-  // The per-email folder, when this email gets one — the note's own
-  // containing directory, since `notePath` was already claimed inside it.
-  // Passed to both savers below so every file this email owns lands beside
-  // its note rather than wherever the Obsidian Vault's attachment setting
-  // would otherwise put it.
-  const attachmentFolder = useFolder ? dirname(notePath) : undefined;
-
+  // `attachmentFolder` is the per-email folder when this email's note sits
+  // in one. Passed to both savers below so every file this email owns lands
+  // beside its note rather than wherever the Obsidian Vault's attachment
+  // setting would otherwise put it.
   const attachmentErrors: AttachmentSaveError[] = [];
 
   const saveStart = Date.now();
@@ -290,12 +308,13 @@ const MAX_NAME_ATTEMPTS = 100;
  * each candidate in one tick; the awaits here only decide whether to keep the
  * name it gave or step past it, and a name stepped past stays reserved.
  *
- * A candidate can be occupied in either of two shapes now: the plain note
- * file the namer named, or the per-email folder of the same base name with
- * the note inside it (see `writeEmailNote`'s attachment folder). Both are
- * checked regardless of what this email itself wants, so a subject that once
- * arrived with attachments and later arrives without them (or the reverse)
- * still finds and rewrites its own note rather than colliding with it.
+ * A candidate can be occupied in either of two shapes: the plain note file
+ * the namer named, or a per-email folder of the same base name with the note
+ * inside it. This plugin's own note is rewritten where it already lives, in
+ * either shape; it is never moved between them. A folder of the same name
+ * that is not this plugin's per-email folder blocks only the folder shape, so
+ * this email's files never go into it. Folder names are compared ignoring
+ * letter case, as the disk under the vault may.
  */
 async function claimNotePath(
   vault: Vault,
@@ -303,41 +322,47 @@ async function claimNotePath(
   detail: EmailDetail,
   namingSubject: string,
   useFolder: boolean
-): Promise<string> {
+): Promise<ClaimedNotePath> {
   for (let attempt = 0; attempt < MAX_NAME_ATTEMPTS; attempt += 1) {
     const candidate = namer.reserve(namingSubject, detail.createdAt);
+    const flat: ClaimedNotePath = { notePath: candidate, attachmentFolder: undefined };
 
     const existing = vault.getAbstractFileByPath(candidate);
     if (existing instanceof TFile) {
-      // Reuse it as it is — not what `useFolder` now asks for. A note is
-      // rewritten where it already lives; it is not moved between the two
-      // shapes on a later run.
-      if (await isOwnNote(vault, existing)) return candidate;
+      if (await isOwnNote(vault, existing)) return flat;
       continue;
     }
     if (existing) continue;
 
-    const folderPath = attachmentFolderFor(candidate);
-    const folder = vault.getAbstractFileByPath(folderPath);
-    if (folder instanceof TFolder) {
-      const inner = vault.getAbstractFileByPath(notePathInFolder(candidate));
-      if (inner instanceof TFile) {
-        if (await isOwnNote(vault, inner)) return notePathInFolder(candidate);
-        continue;
+    const parent = folderAt(vault, dirname(candidate));
+    const sameName = parent && childIgnoringCase(parent, basename(candidate, extname(candidate)));
+    if (sameName instanceof TFolder) {
+      const inner = childIgnoringCase(sameName, basename(candidate));
+      if (inner instanceof TFile && (await isOwnNote(vault, inner))) {
+        return { notePath: inner.path, attachmentFolder: useFolder ? sameName.path : undefined };
       }
-      // A folder of this name with no same-named note inside is not a
-      // per-email folder; it is the user's own. It does not take the flat
-      // name, but this email must not move its files into it either.
-      if (useFolder) continue;
-      return candidate;
     }
-    if (folder) continue;
+    if (sameName) {
+      if (useFolder) continue;
+      return flat;
+    }
 
-    return useFolder ? notePathInFolder(candidate) : candidate;
+    if (!useFolder) return flat;
+    const attachmentFolder = attachmentFolderFor(candidate);
+    return { notePath: joinPosix(attachmentFolder, basename(candidate)), attachmentFolder };
   }
   throw new Error(
     `Could not find a free filename for email ${detail.id} after ${MAX_NAME_ATTEMPTS} tries.`
   );
+}
+
+/**
+ * Where a note goes, and the per-email folder its files go to with it —
+ * undefined when its files follow the Obsidian Vault's attachment setting.
+ */
+interface ClaimedNotePath {
+  notePath: string;
+  attachmentFolder: string | undefined;
 }
 
 /**
@@ -346,11 +371,6 @@ async function claimNotePath(
  */
 function attachmentFolderFor(candidate: string): string {
   return joinPosix(dirname(candidate), basename(candidate, extname(candidate)));
-}
-
-/** `Notes/Hello.md` → `Notes/Hello/Hello.md`. */
-function notePathInFolder(candidate: string): string {
-  return joinPosix(attachmentFolderFor(candidate), basename(candidate));
 }
 
 /**
