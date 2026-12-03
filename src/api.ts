@@ -90,6 +90,7 @@ export interface AttachmentMeta {
 export interface EmailDetail extends EmailSummary {
   emailId?: string;
   markdownBody: string;
+  /** When the service deletes the email, as zoneless local time like `createdAt`. */
   expiresAt?: string;
   attachments: AttachmentMeta[];
   /**
@@ -512,7 +513,7 @@ function toEmailSummary(entry: unknown): EmailSummary | null {
     subject: entry.subject,
     createdAt: normalizeTimestamp(entry.createdAt),
     hashtags: normalizeStringArray(entry.hashtags),
-    vaultMarker: normalizeVaultMarker(entry.vault),
+    vaultMarker: normalizeOptionalText(entry.vault),
   };
 }
 
@@ -535,7 +536,7 @@ function toEmailDetail(
     subject: payload.subject,
     createdAt: normalizeTimestamp(payload.createdAt),
     hashtags: normalizeStringArray(payload.hashtags),
-    vaultMarker: normalizeVaultMarker(payload.vault),
+    vaultMarker: normalizeOptionalText(payload.vault),
     markdownBody: payload.markdownBody,
     attachments,
   };
@@ -640,13 +641,6 @@ function toLocalTimestamp(value: unknown): string | undefined {
   );
 }
 
-/** Trimmed text, or `undefined` for anything that is not a non-blank string. */
-function normalizeOptionalText(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed.length ? trimmed : undefined;
-}
-
 function normalizeStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const items: string[] = [];
@@ -658,7 +652,8 @@ function normalizeStringArray(value: unknown): string[] {
   return items;
 }
 
-function normalizeVaultMarker(value: unknown): string | null {
+/** Trimmed text, or `null` for anything that is not a non-blank string. */
+function normalizeOptionalText(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed.length ? trimmed : null;

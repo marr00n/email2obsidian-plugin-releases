@@ -14,7 +14,11 @@ sent: 2026-11-13T09:15:00
 - **`from`** is the **Original Sender**, never the wire `from`: on a forward
   that is the person who forwarded it, and the note is about the message, not
   the forward. It is always double-quoted through the same escaping as the
-  subject, because it is untrusted text.
+  subject, because it is untrusted text. Extraction is the service's job and
+  is best effort: when it does not recognise a forward's format it sets
+  `originalFrom` to the forwarder's own From header (and `sentAt` to the
+  forward's own Date header), so `from` and `sent` can still describe the
+  forward in that case. The plugin cannot tell, and writes what it is given.
 - **`sent`** is written as `YYYY-MM-DDTHH:mm:ss`, unquoted and with no zone —
   the same shape as `created`. Obsidian reads a zoneless date-time as
   local time, so the UTC instant from the service is converted to the
@@ -22,6 +26,10 @@ sent: 2026-11-13T09:15:00
 
 Both are **omitted** when the service sends nothing usable. There is no
 setting for either; no other property has one.
+
+`created` stays as it is, meaning when the email arrived at Email2Obsidian.
+No separate `received` property is added (#27 proposed one): it would hold the
+same value as `created`.
 
 ## Considered Options
 
@@ -33,7 +41,10 @@ setting for either; no other property has one.
   would gain two blank properties for nothing.
 - **Fall back to the wire `from` when `originalFrom` is missing.** Rejected:
   on a forward it names the wrong person, and a wrong sender is worse than
-  none.
+  none. The service already makes the one fallback it can judge (an
+  unrecognised forward), and a row stored before the service sent these
+  fields has neither value, so a second fallback in the plugin would add
+  nothing.
 - **Write `sent` in UTC, or with its zone.** Rejected: Obsidian's date-time
   property has no zone, so UTC would show the wrong wall-clock time, and a
   zone suffix would make the value text rather than a date.
@@ -52,7 +63,7 @@ the same instant. The Service Client now reads it as UTC and converts it to
 local time, so the two always agree. Notes written before the change keep
 their old `created` value.
 
-Because `createdAt` is now zoneless local time, the fetch ledger no longer
+Because the Service Client's `createdAt` is now zoneless local time, the fetch ledger no longer
 stores it as it stands: a decline records the email's arrival time as a UTC
 instant, read on the device that converted it. data.json can be synced to a
 device in another zone, which would otherwise read the value as its own local
