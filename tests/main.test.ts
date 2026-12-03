@@ -8,6 +8,7 @@ import Email2ObsidianPlugin, {
   normalizeSyncInterval,
   syncIntervalToMs,
 } from '../src/main';
+import { DEFAULT_SUBJECT_PREFIXES } from '../src/subject-prefixes';
 import { openLedger } from '../src/fetch-ledger';
 import { App, Plugin, Vault } from 'obsidian';
 import { describeDeclines, formatVaultMarkers } from '../src/receive-policy';
@@ -58,6 +59,25 @@ describe('main normalization helpers', () => {
     expect(normalized.receiveUnmarked).toBe(true);
     expect(normalized.lastDeclined).toEqual([]);
     expect(normalized.starterSignatureSeen).toBe(false);
+  });
+
+  it('turns subject prefix stripping on, with the default list, for an install that has never seen it', () => {
+    const normalized = normalizeSettings({ apiKey: 'k' });
+
+    expect(normalized.subjectPrefixStripEnabled).toBe(true);
+    expect(normalized.subjectPrefixStrip).toBe(DEFAULT_SUBJECT_PREFIXES);
+    expect(normalized.subjectPrefixIsRegex).toBe(false);
+  });
+
+  it('keeps a stored prefix choice, including switched off and an emptied list', () => {
+    const normalized = normalizeSettings({
+      apiKey: 'k',
+      subjectPrefixStripEnabled: false,
+      subjectPrefixStrip: '',
+    });
+
+    expect(normalized.subjectPrefixStripEnabled).toBe(false);
+    expect(normalized.subjectPrefixStrip).toBe('');
   });
 
   it('parses the markers field on semicolons, trimming, dropping empties and collapsing duplicates', () => {

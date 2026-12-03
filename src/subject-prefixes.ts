@@ -1,7 +1,6 @@
 /**
  * Strips forwarding/reply chatter ("RE:", "FWD:", ...) off the *start* of an
- * email subject before it becomes a filename or a per-email folder name. The
- * subject stored in the note's own frontmatter is untouched — this only feeds
+ * email subject before it becomes a note's filename. The subject stored in the note's own frontmatter is untouched — this only feeds
  * `NoteNamer.reserve`.
  */
 
@@ -15,6 +14,14 @@ export interface SubjectPrefixConfig {
   /** Interpret `value` as a regex source rather than a comma-separated list. */
   useRegex?: boolean;
 }
+
+/**
+ * The list a fresh install strips, and what an install upgrading into this
+ * feature gets: the reply and forward markers mail clients add in English.
+ * `Fw:` and `Fwd:` are both listed because Outlook writes the first and most
+ * other clients the second.
+ */
+export const DEFAULT_SUBJECT_PREFIXES = 'Re:, Fwd:, Fw:';
 
 /**
  * How many times stripping is retried on the same subject. A forwarded reply
@@ -58,19 +65,46 @@ export function stripSubjectPrefixes(
   return stripByList(subject, prefixes);
 }
 
+/**
+ * The config a sync should apply, or `undefined` when it would strip
+ * nothing. An invalid regular expression is reported through `warn` here,
+ * once per sync, rather than once for every email the sync names.
+ */
+export function usableSubjectPrefixConfig(
+  config: SubjectPrefixConfig,
+  warn: (msg: string) => void
+): SubjectPrefixConfig | undefined {
+  const raw = config.value?.trim();
+  if (!raw) return undefined;
+  if (!config.useRegex) return parsePrefixList(raw).length ? config : undefined;
+  try {
+    anchoredPattern(raw);
+    return config;
+  } catch (error) {
+    warn(invalidPatternMessage(error));
+    return undefined;
+  }
+}
+
+function anchoredPattern(source: string): RegExp {
+  // Anchored here rather than trusting the user to anchor it themselves —
+  // an unanchored pattern would strip a match from the middle of the
+  // subject too, which is never what "strip a prefix" means.
+  return new RegExp(`^(?:${source})`, 'i');
+}
+
+function invalidPatternMessage(error: unknown): string {
+  return `Subject prefix pattern is not a valid regular expression, so it is not being applied: ${
+    (error as Error).message
+  }`;
+}
+
 function stripByRegex(subject: string, source: string, warn?: (msg: string) => void): string {
   let pattern: RegExp;
   try {
-    // Anchored here rather than trusting the user to anchor it themselves —
-    // an unanchored pattern would strip a match from the middle of the
-    // subject too, which is never what "strip a prefix" means.
-    pattern = new RegExp(`^(?:${source})`, 'i');
+    pattern = anchoredPattern(source);
   } catch (error) {
-    warn?.(
-      `Subject prefix pattern is not a valid regular expression, so it is not being applied: ${
-        (error as Error).message
-      }`
-    );
+    warn?.(invalidPatternMessage(error));
     return subject;
   }
 

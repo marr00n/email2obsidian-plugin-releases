@@ -29,8 +29,8 @@ export interface WriteEmailNoteContext {
   /**
    * Forwarding/reply chatter ("RE:", "FWD:", ...) stripped off the start of
    * the subject before it becomes a filename. Undefined or blank strips
-   * nothing, so an install that predates this setting names files exactly
-   * as it always did.
+   * nothing: that is what `runSync` passes when the user has switched
+   * stripping off.
    */
   subjectPrefixStrip?: SubjectPrefixConfig;
 }

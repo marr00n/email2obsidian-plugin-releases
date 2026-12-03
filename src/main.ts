@@ -6,11 +6,13 @@ import {
   Plugin,
   PluginSettingTab,
   Setting,
+  TextComponent,
   ToggleComponent,
   normalizePath,
 } from 'obsidian';
 import { ApiError, createE2oClient, type E2oClient } from './api';
 import { runSync, SyncMode } from './pipeline';
+import { DEFAULT_SUBJECT_PREFIXES } from './subject-prefixes';
 import { openLedger, type PendingRelease } from './fetch-ledger';
 import { isRootPath } from './path-utils';
 import { pluginDataStore } from './plugin-data';
@@ -52,10 +54,16 @@ export interface Email2ObsidianSettings {
   /** Whether this Obsidian Vault takes Unmarked Email. */
   receiveUnmarked: boolean;
   /**
-   * Comma-separated literal prefixes ("RE:, FWD:, FWD-") stripped off the
-   * start of a subject before it becomes a filename, or \u2014 when
-   * `subjectPrefixIsRegex` is on \u2014 a single regex source doing the same
-   * job. Blank strips nothing.
+   * Whether reply and forward prefixes are stripped from filenames at all.
+   * On by default; off names files from the full subject, as before.
+   */
+  subjectPrefixStripEnabled: boolean;
+  /**
+   * Comma-separated literal prefixes ("Re:, Fwd:, Fw:") stripped off the
+   * start of a subject before it becomes a filename, or — when
+   * `subjectPrefixIsRegex` is on — a single regex source doing the same
+   * job. Blank strips nothing. Kept while the switch is off, so turning it
+   * back on restores what was typed.
    */
   subjectPrefixStrip: string;
   /** Treat `subjectPrefixStrip` as a regex source rather than a list. */
@@ -88,7 +96,8 @@ const DEFAULT_SETTINGS: Email2ObsidianSettings = {
   debugLogging: false,
   vaultMarkers: [],
   receiveUnmarked: true,
-  subjectPrefixStrip: '',
+  subjectPrefixStripEnabled: true,
+  subjectPrefixStrip: DEFAULT_SUBJECT_PREFIXES,
   subjectPrefixIsRegex: false,
   lastDeclined: [],
   starterSignatureSeen: false,
@@ -477,42 +486,65 @@ class Email2ObsidianSettingTab extends PluginSettingTab {
         );
       });
 
+    let prefixText: TextComponent | null = null;
+    let prefixRegexToggle: ToggleComponent | null = null;
+    // The list and the regex switch only mean something while stripping is
+    // on; greyed out rather than hidden, so turning it off loses nothing.
+    const syncPrefixControls = (enabled: boolean): void => {
+      prefixText?.setDisabled(!enabled);
+      prefixRegexToggle?.setDisabled(!enabled);
+    };
+
+    new Setting(containerEl)
+      .setName('Strip reply and forward prefixes')
+      .setDesc(
+        'Remove reply and forward markers from the start of a subject when naming the note file. The note\u2019s title keeps the full subject.'
+      )
+      .addToggle((toggle) => {
+        toggle.setValue(this.plugin.settings.subjectPrefixStripEnabled);
+        toggle.onChange(async (value) => {
+          syncPrefixControls(value);
+          await this.plugin.updateSettings({ subjectPrefixStripEnabled: value });
+        });
+      });
+
     const prefixDesc = document.createDocumentFragment();
     prefixDesc.append(
-      'Comma-separated prefixes to strip from the start of a subject before it becomes a filename, e.g. '
+      'Comma-separated prefixes to strip (or one regular expression, if the setting below is on), e.g. '
     );
     const prefixCode = document.createElement('code');
-    prefixCode.textContent = 'Re:, fwd:, fwd-';
+    prefixCode.textContent = DEFAULT_SUBJECT_PREFIXES;
     prefixDesc.appendChild(prefixCode);
     prefixDesc.append(
-      '. Case-insensitive, matched only at the very start of the subject (repeatedly, so \u201cRe: Fwd: Invoice\u201d still becomes \u201cInvoice\u201d), and never touches the note\u2019s own title. Leave blank to strip nothing.'
+      '. Case-insensitive, matched only at the very start of the subject, and repeatedly, so \u201cRe: Fwd: Invoice\u201d still becomes \u201cInvoice\u201d.'
     );
 
     new Setting(containerEl)
-      .setName('Strip subject prefixes')
+      .setName('Prefixes to strip')
       .setDesc(prefixDesc)
       .addText((text) => {
-        text.setPlaceholder('Eg re:, fwd:, fwd-');
+        prefixText = text;
+        text.setPlaceholder(DEFAULT_SUBJECT_PREFIXES);
         text.setValue(this.plugin.settings.subjectPrefixStrip);
         this.debounceText(text.inputEl, (value) =>
           this.plugin.updateSettings({ subjectPrefixStrip: value })
         );
       });
 
-    const prefixRegexDesc = document.createDocumentFragment();
-    prefixRegexDesc.append(
-      'Advanced: treat the text above as a single regular expression (anchored to the start of the subject, case-insensitive) instead of a comma-separated list.'
-    );
-
     new Setting(containerEl)
-      .setName('Subject prefix is a regular expression')
-      .setDesc(prefixRegexDesc)
+      .setName('Prefixes are a regular expression')
+      .setDesc(
+        'Advanced: treat the prefixes above as a single regular expression (anchored to the start of the subject, case-insensitive) instead of a comma-separated list.'
+      )
       .addToggle((toggle) => {
+        prefixRegexToggle = toggle;
         toggle.setValue(this.plugin.settings.subjectPrefixIsRegex);
         toggle.onChange(async (value) => {
           await this.plugin.updateSettings({ subjectPrefixIsRegex: value });
         });
       });
+
+    syncPrefixControls(this.plugin.settings.subjectPrefixStripEnabled);
 
     new Setting(containerEl)
       .setHeading()
@@ -946,8 +978,15 @@ function normalizeSettings(
     receiveUnmarked: merged.receiveUnmarked === undefined
       ? DEFAULT_SETTINGS.receiveUnmarked
       : Boolean(merged.receiveUnmarked),
+    // Absent means on, with the default list: an install upgrading into this
+    // feature gets it the same as a fresh one.
+    subjectPrefixStripEnabled: merged.subjectPrefixStripEnabled === undefined
+      ? DEFAULT_SETTINGS.subjectPrefixStripEnabled
+      : Boolean(merged.subjectPrefixStripEnabled),
     subjectPrefixStrip:
-      typeof merged.subjectPrefixStrip === 'string' ? merged.subjectPrefixStrip : '',
+      typeof merged.subjectPrefixStrip === 'string'
+        ? merged.subjectPrefixStrip
+        : DEFAULT_SETTINGS.subjectPrefixStrip,
     subjectPrefixIsRegex: Boolean(merged.subjectPrefixIsRegex),
     lastDeclined: normalizeMarkerCounts(merged.lastDeclined),
     starterSignatureSeen: Boolean(merged.starterSignatureSeen),
