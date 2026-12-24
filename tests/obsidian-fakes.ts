@@ -154,9 +154,14 @@ export function requestUrl(_param: RequestUrlParam): Promise<RequestUrlResponse>
 }
 
 export class Notice {
-  message: string;
-  constructor(message: string) {
+  /** Every notice raised so far, for tests that assert on what the user sees. */
+  static shown: Notice[] = [];
+  message: string | DocumentFragment;
+  duration?: number;
+  constructor(message: string | DocumentFragment, duration?: number) {
     this.message = message;
+    this.duration = duration;
+    Notice.shown.push(this);
   }
 }
 

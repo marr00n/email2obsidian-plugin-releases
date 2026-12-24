@@ -29,8 +29,11 @@
  * nothing downstream imports either.
  */
 export interface SyncReport {
-  /** A toast the user sees. */
-  notice(msg: string): void;
+  /**
+   * A toast the user sees. A fragment is for one that carries a link; pass
+   * `durationMs` when the default is too short to act on it.
+   */
+  notice(msg: string | DocumentFragment, durationMs?: number): void;
   /**
    * A console warning. The `[Email2Obsidian] ` prefix is added here — callers
    * pass the bare message. Extra `details` are handed to `console.warn`
@@ -47,7 +50,7 @@ export interface SyncReport {
 
 export interface SyncReportOptions {
   /** How a toast reaches the user. `main.ts` passes Obsidian's `Notice`. */
-  showNotice: (msg: string) => void;
+  showNotice: (msg: string | DocumentFragment, durationMs?: number) => void;
   /** The `debugLogging` setting: false makes `debug` a no-op. */
   debugEnabled: boolean;
 }
@@ -70,8 +73,8 @@ export function createSyncReport(opts: SyncReportOptions): SyncReport {
   const { showNotice, debugEnabled } = opts;
 
   const report: SyncReport = {
-    notice(msg: string): void {
-      showNotice(msg);
+    notice(msg: string | DocumentFragment, durationMs?: number): void {
+      showNotice(msg, durationMs);
     },
     warn: prefixedWarn,
     debug: debugEnabled

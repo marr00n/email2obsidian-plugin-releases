@@ -4,6 +4,9 @@ import { prefixedWarn } from './sync-report';
 
 export const EMAIL2OBSIDIAN_API_BASE = 'https://email2obsidian.com/';
 
+/** Where a user makes a new API key. */
+export const SETUP_PAGE_URL = new URL('setup', EMAIL2OBSIDIAN_API_BASE).toString();
+
 export type SortOrder = 'date-desc' | 'date-asc';
 
 /**
@@ -140,6 +143,7 @@ export interface AttachmentDownload {
 
 export type ApiErrorCode =
   | 'unauthorized'
+  | 'key-expired'
   | 'forbidden'
   | 'rate-limited'
   | 'server-error'
@@ -157,6 +161,18 @@ export class ApiError extends Error {
     this.code = code;
     this.status = status;
   }
+}
+
+/**
+ * Whether a failure belongs to the whole run rather than to the one email or
+ * attachment that met it. Every later request would fail the same way, so the
+ * run stops and leaves what it had not finished for the next one.
+ */
+export function endsRun(error: unknown): error is ApiError {
+  return (
+    error instanceof ApiError &&
+    (error.code === 'rate-limited' || error.code === 'key-expired')
+  );
 }
 
 /* -------------------------------------------------------------------------
@@ -341,9 +357,10 @@ async function safeFetch(
   }
 
   if (response.status < 200 || response.status >= 300) {
-    const friendly = friendlyErrorMessage(response.status, context);
+    const code = errorCodeFor(response);
+    const friendly = friendlyErrorMessage(code, response.status, context);
     warn(friendly);
-    throw new ApiError(mapStatusToCode(response.status), friendly, response.status);
+    throw new ApiError(code, friendly, response.status);
   }
 
   return response;
@@ -391,7 +408,34 @@ function parseJson(
   }
 }
 
-function friendlyErrorMessage(status: number, context: string): string {
+/**
+ * Whether a 401 is the service refusing a key that was good until it expired,
+ * rather than one it does not know. Only the body's `message` tells the two
+ * apart (`docs/server-api-contract.md`, "Error shapes"). Anything unreadable
+ * counts as an unknown key.
+ */
+function saysKeyExpired(response: HttpResponse): boolean {
+  if (response.status !== 401) return false;
+  try {
+    const body = JSON.parse(response.text) as { message?: unknown } | null;
+    return typeof body?.message === 'string' && /\bexpired\b/i.test(body.message);
+  } catch {
+    return false;
+  }
+}
+
+function errorCodeFor(response: HttpResponse): ApiErrorCode {
+  return saysKeyExpired(response) ? 'key-expired' : mapStatusToCode(response.status);
+}
+
+function friendlyErrorMessage(
+  code: ApiErrorCode,
+  status: number,
+  context: string
+): string {
+  if (code === 'key-expired') {
+    return `${context} unauthorized (401): Your API key has expired. Create a new one at ${SETUP_PAGE_URL}`;
+  }
   if (status === 401) {
     return `${context} unauthorized (401): Your API key didn’t work. Please double-check it. (Unauthorised 401).`;
   }
