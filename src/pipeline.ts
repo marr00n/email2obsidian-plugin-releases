@@ -1,5 +1,5 @@
 import { Plugin, Vault } from 'obsidian';
-import { ApiError, type E2oClient, type EmailSummary } from './api';
+import { endsRun, type ApiError, type E2oClient, type EmailSummary } from './api';
 import { openLedger, type SyncMode } from './fetch-ledger';
 import { openNoteNames } from './note-namer';
 import { AttachmentSaveError, type Sleep } from './attachments';
@@ -96,7 +96,7 @@ export interface SyncResult {
 type EmailSyncOutcome =
   | { status: 'accepted'; attachmentErrors: AttachmentSaveError[] }
   | { status: 'error'; message: string }
-  | { status: 'rate-limited' };
+  | { status: 'run-ended' };
 
 export async function runSync(opts: SyncOptions): Promise<SyncResult> {
   const { settings, vault, plugin, mode, client } = opts;
@@ -189,10 +189,10 @@ export async function runSync(opts: SyncOptions): Promise<SyncResult> {
     useAttachmentFolders: settings.useAttachmentFolders,
   };
 
-  // Flipped by a worker the instant it hits a 429; read back by the pool
-  // before it starts each not-yet-started item, so anything not already in
-  // flight is skipped while in-flight work still finishes.
-  let rateLimited = false;
+  // Set by a worker the instant it hits a rate limit or an expired key; read
+  // back by the pool before it starts each not-yet-started item, so anything
+  // not already in flight is skipped while in-flight work still finishes.
+  let runEnd = null as ApiError | null;
   const cancelled = (): boolean => opts.isCancelled?.() ?? false;
 
   const outcomes = await mapWithConcurrency<EmailSummary, EmailSyncOutcome>(
@@ -212,9 +212,9 @@ export async function runSync(opts: SyncOptions): Promise<SyncResult> {
         ledger.accept(detail.id, basename(written.notePath));
         return { status: 'accepted', attachmentErrors: written.attachmentErrors };
       } catch (error: unknown) {
-        if (error instanceof ApiError && error.code === 'rate-limited') {
-          rateLimited = true;
-          return { status: 'rate-limited' };
+        if (endsRun(error)) {
+          runEnd = error;
+          return { status: 'run-ended' };
         }
         const message =
           error instanceof Error
@@ -224,7 +224,7 @@ export async function runSync(opts: SyncOptions): Promise<SyncResult> {
         return { status: 'error', message };
       }
     },
-    { shouldStop: () => rateLimited || cancelled() }
+    { shouldStop: () => runEnd !== null || cancelled() }
   );
 
   let accepted = 0;
@@ -241,7 +241,7 @@ export async function runSync(opts: SyncOptions): Promise<SyncResult> {
     attachmentErrors,
   });
   for (const outcome of outcomes) {
-    // Items the pool never started (skipped once `rateLimited` flipped) leave
+    // Items the pool never started (skipped once `runEnd` was set) leave
     // a hole here.
     if (!outcome) continue;
     if (outcome.status === 'accepted') {
@@ -258,7 +258,14 @@ export async function runSync(opts: SyncOptions): Promise<SyncResult> {
     return result();
   }
 
-  if (rateLimited) {
+  // Committed before it is thrown: the notes already written have to be on
+  // record, or the first fetch with a new key writes them all over again.
+  if (runEnd?.code === 'key-expired') {
+    await ledger.commit({ mode, cutShort: true });
+    throw runEnd;
+  }
+
+  if (runEnd) {
     const message =
       "You've hit the rate limit. Please wait a bit or lower the sync frequency.";
     report.notice(message);

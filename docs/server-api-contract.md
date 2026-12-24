@@ -155,8 +155,11 @@ Consequences worth holding onto when touching ingest:
 Also plan-independent, but **two families that do not agree**:
 
 ```jsonc
-// 401 invalid API key, 429 rate limited
+// 401 unknown API key (429 rate limited has the same shape)
 { "status": 401, "message": "Invalid API key. Please try again." }
+
+// 401 API key past its expiry
+{ "status": 401, "message": "This API key has expired. Create a new key on the Setup page." }
 
 // 400 bad id, 404 not found
 {
@@ -166,6 +169,12 @@ Also plan-independent, but **two families that do not agree**:
   "timestamp": "2026-09-09T08:14:02.000Z"
 }
 ```
+
+The two 401s differ only in `message`. The plugin reads a 401 whose message
+contains the word "expired" as an expired key and links the user to the Setup
+page; every other 401 is a wrong key. Rewording the expired message without
+that word turns it back into "Your API key didn’t work" in the plugin, and the
+word must not appear in the message for an unknown key.
 
 List/detail 400 and 404 carry `error` and `timestamp`; the auth errors carry
 neither. Worth unifying on the server side, but any change is breaking for

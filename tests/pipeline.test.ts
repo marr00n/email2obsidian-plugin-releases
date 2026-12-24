@@ -988,6 +988,113 @@ describe('pipeline runSync receive policy', () => {
   });
 });
 
+describe('runSync when the API key expires part way through', () => {
+  const expired = () =>
+    jsonResponse(401, {
+      status: 401,
+      message: 'This API key has expired. Create a new key on the Setup page.',
+    });
+  const summary = (id: number) => ({
+    id,
+    subject: `Email ${id}`,
+    createdAt: '2021-01-01 00:00:00',
+    hashtags: [],
+    vault: null,
+  });
+
+  it.each(['fetch-new', 'fetch-all'] as const)(
+    'ends a %s, keeping the notes it wrote on record',
+    async (mode) => {
+      const vault = new Vault();
+      const plugin = new Plugin(new App(vault));
+      // An older import this run never reaches.
+      await plugin.saveData({
+        'fetch-log': { '99': { fetchedAt: new Date().toISOString(), filename: 'Old.md' } },
+      });
+      const asked: number[] = [];
+      const http = createFakeHttp([
+        {
+          pattern: /^\/api\/emails$/,
+          handler: () =>
+            jsonResponse(200, { emails: [1, 2, 3, 4, 5, 6].map(summary), hasMore: false }),
+        },
+        {
+          pattern: /^\/api\/emails\/\d+$/,
+          handler: (request) => {
+            const id = Number(new URL(request.url).pathname.split('/').pop());
+            asked.push(id);
+            return id === 1
+              ? jsonResponse(200, { ...summary(1), markdownBody: 'Body', attachments: [] })
+              : expired();
+          },
+        },
+      ]);
+      const notices: unknown[] = [];
+
+      const run = runSync({
+        mode,
+        settings: { apiKey: 'k', notesFolder: 'Notes' },
+        vault,
+        plugin,
+        client: createE2oClient({ apiKey: 'k', http, warn: () => {} }),
+        report: { ...silentSyncReport(), notice: (msg) => notices.push(msg) },
+      });
+
+      // Thrown, so the caller shows the expired-key message instead of a
+      // summary counting errors.
+      await expect(run).rejects.toMatchObject({ code: 'key-expired' });
+      expect(notices).toEqual([]);
+      expect(asked.length).toBeLessThan(6);
+      const stored = (await plugin.loadData()) as { 'fetch-log': Record<string, unknown> };
+      expect(Object.keys(stored['fetch-log'])).toEqual(['1', '99']);
+    }
+  );
+
+  it('leaves an email whose attachment it could not download for the next run', async () => {
+    const vault = new Vault();
+    const plugin = new Plugin(new App(vault));
+    const http = createFakeHttp([
+      {
+        pattern: /^\/api\/emails$/,
+        handler: () => jsonResponse(200, { emails: [summary(1)], hasMore: false }),
+      },
+      {
+        pattern: /^\/api\/emails\/1$/,
+        handler: () =>
+          jsonResponse(200, {
+            ...summary(1),
+            markdownBody: 'Body',
+            attachments: [
+              {
+                id: 100,
+                fileName: 'doc.txt',
+                fileSize: 1,
+                mimeType: 'text/plain',
+                createdAt: '2021-01-01 00:00:00',
+                contentDisposition: 'attachment',
+              },
+            ],
+          }),
+      },
+      { pattern: /^\/api\/attachments\/100\/download$/, handler: expired },
+    ]);
+
+    await expect(
+      runSync({
+        mode: 'fetch-new',
+        settings: { apiKey: 'k', notesFolder: 'Notes' },
+        vault,
+        plugin,
+        client: createE2oClient({ apiKey: 'k', http, warn: () => {} }),
+      })
+    ).rejects.toMatchObject({ code: 'key-expired' });
+
+    const stored = (await plugin.loadData()) as { 'fetch-log'?: Record<string, unknown> };
+    expect(stored['fetch-log'] ?? {}).toEqual({});
+    expect(noteExists(vault, 'Notes/Email 1.md')).toBe(false);
+  });
+});
+
 describe('runSync when the service rate limits an attachment', () => {
   /** One email with one attachment, whose download answers with `status`. */
   function serverWithAttachmentStatus(status: number) {

@@ -117,7 +117,8 @@ export interface CommitOptions {
   mode: SyncMode;
   /**
    * The run stopped before it had worked through everything it selected
-   * (today: a rate limit), so what it accepted is a prefix, not the whole run.
+   * (a rate limit, an expired key, the plugin unloading), so what it accepted
+   * is a prefix, not the whole run.
    */
   cutShort: boolean;
 }

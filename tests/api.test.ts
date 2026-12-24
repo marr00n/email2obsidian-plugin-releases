@@ -419,6 +419,55 @@ describe('createE2oClient / status mapping', () => {
     expect((error as ApiError).status).toBe(status);
   });
 
+  it('tells an expired key apart from a wrong one', async () => {
+    const http = vi.fn(async () =>
+      jsonResponse(401, {
+        status: 401,
+        message: 'This API key has expired. Create a new key on the Setup page.',
+      })
+    );
+    const warn = vi.fn();
+    const client = createE2oClient({ apiKey: API_KEY, http, warn });
+
+    const error = await client.listEmails().catch((e) => e);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe('key-expired');
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).message).toContain('https://email2obsidian.com/setup');
+    expect(warn).toHaveBeenCalledWith((error as ApiError).message);
+    expect(http).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps telling the user a wrong key did not work', async () => {
+    const http = vi.fn(async () =>
+      jsonResponse(401, { status: 401, message: 'Invalid API key. Please try again.' })
+    );
+    const client = createE2oClient({ apiKey: API_KEY, http, warn: () => {} });
+
+    const error = await client.listEmails().catch((e) => e);
+
+    expect((error as ApiError).message).toBe(
+      'GET /api/emails unauthorized (401): Your API key didn’t work. Please double-check it. (Unauthorised 401).'
+    );
+  });
+
+  it.each([
+    ['the wrong-key message', 401, '{"status":401,"message":"Invalid API key. Please try again."}', 'unauthorized'],
+    ['a body that is not JSON', 401, '<html>expired</html>', 'unauthorized'],
+    ['an empty body', 401, '', 'unauthorized'],
+    ['a null body', 401, 'null', 'unauthorized'],
+    ['a message that is not text', 401, '{"message":{"expired":true}}', 'unauthorized'],
+    ['another status that mentions expiry', 403, '{"message":"expired"}', 'forbidden'],
+  ])('does not read %s as an expired key', async (_label, status, text, code) => {
+    const http = vi.fn(async () => ({ ...jsonResponse(status, {}), text }));
+    const client = createE2oClient({ apiKey: API_KEY, http, warn: () => {} });
+
+    const error = await client.listEmails().catch((e) => e);
+
+    expect((error as ApiError).code).toBe(code);
+  });
+
   it('maps a thrown adapter error to network', async () => {
     const http = vi.fn(async () => {
       throw new Error('DNS lookup failed');

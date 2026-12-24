@@ -10,7 +10,7 @@ import {
   ToggleComponent,
   normalizePath,
 } from 'obsidian';
-import { ApiError, createE2oClient, type E2oClient } from './api';
+import { ApiError, SETUP_PAGE_URL, createE2oClient, type E2oClient } from './api';
 import { runSync, SyncMode } from './pipeline';
 import { DEFAULT_SUBJECT_PREFIXES } from './subject-prefixes';
 import { openLedger, type PendingRelease } from './fetch-ledger';
@@ -215,10 +215,10 @@ export default class Email2ObsidianPlugin extends Plugin {
 
   private makeReport(debugEnabled: boolean): SyncReport {
     return createSyncReport({
-      showNotice: (msg) => {
+      showNotice: (msg, durationMs) => {
         // Nothing pops up from a plugin the user has just turned off.
         if (this.unloading) return;
-        new Notice(msg);
+        new Notice(msg, durationMs);
       },
       debugEnabled,
     });
@@ -289,7 +289,11 @@ export default class Email2ObsidianPlugin extends Plugin {
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Unknown sync error.';
-      this.report.notice(`Sync didn't finish: ${message}`);
+      if (isKeyExpired(error)) {
+        this.report.notice(keyExpiredMessage(), KEY_EXPIRED_NOTICE_MS);
+      } else {
+        this.report.notice(`Sync didn't finish: ${message}`);
+      }
       this.report.warn('Sync failed', error);
     } finally {
       this.isSyncing = false;
@@ -332,6 +336,24 @@ export default class Email2ObsidianPlugin extends Plugin {
       window.clearInterval(this.intervalHandle);
     }
   }
+}
+
+/** Long enough to read the message and reach the link in it. */
+const KEY_EXPIRED_NOTICE_MS = 15_000;
+
+function isKeyExpired(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'key-expired';
+}
+
+/** What an expired key says, with a link to where a new one is made. */
+function keyExpiredMessage(): DocumentFragment {
+  const message = document.createDocumentFragment();
+  message.append('Your Email2Obsidian API key has expired. Create a new one on the ');
+  const link = document.createElement('a');
+  link.href = SETUP_PAGE_URL;
+  link.textContent = 'Setup page';
+  message.append(link, ', then paste it into the plugin settings.');
+  return message;
 }
 
 /**
@@ -937,7 +959,9 @@ class Email2ObsidianSettingTab extends PluginSettingTab {
       });
       new Notice('Connected to Email2Obsidian.', 3000);
     } catch (error) {
-      if (error instanceof ApiError) {
+      if (isKeyExpired(error)) {
+        new Notice(keyExpiredMessage(), KEY_EXPIRED_NOTICE_MS);
+      } else if (error instanceof ApiError) {
         new Notice(error.message, 5000);
       } else {
         new Notice(

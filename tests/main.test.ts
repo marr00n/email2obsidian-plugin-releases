@@ -10,7 +10,10 @@ import Email2ObsidianPlugin, {
 } from '../src/main';
 import { DEFAULT_SUBJECT_PREFIXES } from '../src/subject-prefixes';
 import { openLedger } from '../src/fetch-ledger';
-import { App, Plugin, Vault } from 'obsidian';
+import { ApiError } from '../src/api';
+import * as obsidian from 'obsidian';
+import { jsonResponse } from './fake-http';
+import { App, Notice, Plugin, Vault } from 'obsidian';
 import { describeDeclines, formatVaultMarkers } from '../src/receive-policy';
 
 const mockRunSync = vi.fn();
@@ -217,6 +220,90 @@ describe('plugin scheduler and sync guard', () => {
 
     plugin['setupScheduler']();
     expect((window.clearInterval as any)).toHaveBeenCalled();
+  });
+});
+
+describe('what a failed fetch tells the user', () => {
+  /** Just enough DOM for a message built from text and one link. */
+  class FakeNode {
+    href = '';
+    textContent = '';
+    parts: (string | FakeNode)[] = [];
+    append(...parts: (string | FakeNode)[]): void {
+      this.parts.push(...parts);
+    }
+  }
+  const shown = () => (Notice as any).shown as { message: any; duration?: number }[];
+
+  beforeEach(() => {
+    vi.stubGlobal('document', {
+      createDocumentFragment: () => new FakeNode(),
+      createElement: () => new FakeNode(),
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockRunSync.mockReset();
+    shown().length = 0;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('says an expired key has expired, and links to the Setup page', async () => {
+    mockRunSync.mockRejectedValueOnce(new ApiError('key-expired', 'raw', 401));
+
+    await makePlugin().handleSync('fetch-new');
+
+    expect(shown()).toHaveLength(1);
+    const { message, duration } = shown()[0];
+    const text = message.parts
+      .map((part: any) => (typeof part === 'string' ? part : part.textContent))
+      .join('');
+    expect(text).toBe(
+      'Your Email2Obsidian API key has expired. Create a new one on the Setup page, ' +
+        'then paste it into the plugin settings.'
+    );
+    const link = message.parts.find((part: any) => typeof part !== 'string');
+    expect(link.href).toBe('https://email2obsidian.com/setup');
+    expect(duration).toBe(15_000);
+  });
+
+  it('gives a connection test the same message', async () => {
+    const plugin = makePlugin();
+    plugin.settings.apiKey = 'k';
+    vi.spyOn(obsidian, 'requestUrl').mockResolvedValue(
+      jsonResponse(401, { status: 401, message: 'This API key has expired.' }) as any
+    );
+    let tab: any;
+    plugin.addSettingTab = (added) => {
+      tab = added;
+    };
+    await plugin.onload();
+    plugin.settings.apiKey = 'k';
+    const button = {
+      buttonEl: { innerText: 'Test connection' },
+      setDisabled: vi.fn(),
+      setButtonText: vi.fn(),
+    };
+
+    await tab.testConnection(button);
+
+    expect(shown()).toHaveLength(1);
+    expect(shown()[0].message.parts[0]).toContain('API key has expired');
+    expect(button.setButtonText).toHaveBeenLastCalledWith('Test connection');
+  });
+
+  it('still shows a wrong key its own message', async () => {
+    mockRunSync.mockRejectedValueOnce(
+      new ApiError('unauthorized', 'Your API key didn’t work.', 401)
+    );
+
+    await makePlugin().handleSync('fetch-new');
+
+    expect(shown().map((notice) => notice.message)).toEqual([
+      "Sync didn't finish: Your API key didn’t work.",
+    ]);
   });
 });
 

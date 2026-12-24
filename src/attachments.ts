@@ -1,7 +1,7 @@
 /* global setTimeout */
 import { Vault, TFile, FileManager } from 'obsidian';
 import { childIgnoringCase, folderAt } from './note-folder';
-import { ApiError } from './api';
+import { ApiError, endsRun } from './api';
 import type { AttachmentDownload, AttachmentMeta, DownloadAttachment } from './api';
 import { basename, extname, joinPosix } from './path-utils';
 import { mapWithConcurrency } from './concurrency';
@@ -198,7 +198,8 @@ function isRateLimited(error: unknown): boolean {
  *
  * So a rate-limited download is retried after a pause, and if it is still
  * rate limited it is thrown, out through `writeEmailNote` to `runSync`, which
- * stops the run and leaves the email unrecorded for the next one.
+ * stops the run and leaves the email unrecorded for the next one. An API key
+ * that expires part way through ends the run the same way, without the retry.
  */
 export async function saveAttachments(
   opts: SaveAttachmentsOptions
@@ -221,7 +222,7 @@ export async function saveAttachments(
   // after the pool has already rejected would have nowhere to land. Once set,
   // `shouldStop` keeps the pool from starting any download it has not begun,
   // and the run is abandoned below.
-  let rateLimit: unknown = null;
+  let runEnd = null as ApiError | null;
 
   const downloads = await mapWithConcurrency(
     nonInlineAttachments,
@@ -245,8 +246,8 @@ export async function saveAttachments(
         });
         return { att, baseName, downloaded };
       } catch (error) {
-        if (isRateLimited(error)) {
-          rateLimit = error;
+        if (endsRun(error)) {
+          runEnd = error;
           return null;
         }
         const errObj = toAttachmentSaveError(att, error);
@@ -255,10 +256,10 @@ export async function saveAttachments(
         return null;
       }
     },
-    { shouldStop: () => rateLimit !== null }
+    { shouldStop: () => runEnd !== null }
   );
 
-  if (rateLimit) throw rateLimit;
+  if (runEnd) throw runEnd;
 
   for (const item of downloads) {
     if (!item || !item.downloaded) continue;
