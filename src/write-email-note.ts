@@ -62,8 +62,8 @@ export interface WriteEmailNoteResult {
  *
  * Reserves a note path, writes the note, saves the email's attachments and
  * inline images beside it, and hands back the path plus whatever went wrong
- * per file. The path it settles on never names a file this plugin did not
- * write — see `claimNotePath`.
+ * per file. The path it settles on never names a file that is not this same
+ * email's note — see `claimNotePath`.
  *
  * ## The note is created empty before any file is saved
  *
@@ -135,8 +135,12 @@ export async function writeEmailNote(
     if (createdFolder !== undefined) {
       await ensureFolder(vault, createdFolder);
     }
-    // Phase one: the empty note. See the ordering invariant above.
-    await writeOrCreateNote(vault, notePath, '');
+    // Phase one: the empty note. See the ordering invariant above. A note
+    // already there satisfies it, and keeps its contents until phase two has
+    // new ones, so a failure in between costs nothing.
+    if (!vault.getAbstractFileByPath(notePath)) {
+      await vault.create(notePath, '');
+    }
   } catch (error) {
     if (createdFolder !== undefined) {
       await discardEmptyFolder(ctx, createdFolder);
@@ -145,10 +149,17 @@ export async function writeEmailNote(
   }
 
   try {
-    return await fillNote(ctx, detail, notePath, { inline, nonInline }, attachmentFolder);
+    return await fillNote(
+      ctx,
+      detail,
+      { notePath, attachmentFolder },
+      namingSubject,
+      { inline, nonInline }
+    );
   } catch (error) {
-    // Phase two never ran, so the note is still the empty placeholder phase
-    // one made. Left there it is a blank note in the user's inbox for ever,
+    // Phase two never ran, so a note phase one made is still an empty
+    // placeholder (one that was already there kept its contents, and stays).
+    // Left there it is a blank note in the user's inbox for ever,
     // and because its name is taken the next run writes the same email
     // beside it as `-1`. Take it back before the failure goes up.
     await discardEmptyNote(ctx, notePath);
@@ -171,11 +182,13 @@ function hasDataUriEmbed(markdownBody: string): boolean {
 async function fillNote(
   ctx: WriteEmailNoteContext,
   detail: EmailDetail,
-  notePath: string,
-  attachments: { inline: AttachmentMeta[]; nonInline: AttachmentMeta[] },
-  attachmentFolder: string | undefined
+  claimed: ClaimedNotePath,
+  namingSubject: string,
+  attachments: { inline: AttachmentMeta[]; nonInline: AttachmentMeta[] }
 ): Promise<WriteEmailNoteResult> {
-  const { vault, fileManager, downloadAttachment, report, sleep } = ctx;
+  const { vault, namer, fileManager, downloadAttachment, report, sleep } = ctx;
+  const { attachmentFolder } = claimed;
+  let { notePath } = claimed;
   const { inline, nonInline } = attachments;
 
   // `attachmentFolder` is the per-email folder when this email's note sits
@@ -214,7 +227,7 @@ async function fillNote(
           fileManager,
           data: opts.data,
           suggestedName: opts.suggestedName,
-          sourcePath: notePath,
+          sourcePath: claimed.notePath,
           mimeType: opts.mimeType,
           folderOverride: attachmentFolder,
         }),
@@ -229,16 +242,21 @@ async function fillNote(
 
   // Phase two: the same note, now with its contents.
   const writeStart = Date.now();
-  await writeOrCreateNote(vault, notePath, renderResult.markdown);
+  while (!(await writeOrCreateNote(vault, notePath, renderResult.markdown, detail.id))) {
+    // Another email's note landed here while the files downloaded. It stays,
+    // and this one goes under the next free name. The files are already saved
+    // and linked by their full paths, so they need not move.
+    ({ notePath } = await claimNotePath(vault, namer, detail, namingSubject, false));
+  }
   report.debug(`writeOrCreateNote ${notePath || '(root)'} in ${Date.now() - writeStart}ms`);
 
   return { notePath, attachmentErrors };
 }
 
 /**
- * Undo phase one. Only ever called on a file this run created moments ago,
- * and only while it is still empty — anything written into it since is
- * someone else's and stays. Trashed rather than deleted, so it follows the
+ * Undo phase one. Only ever removes a file that is still empty: a note that
+ * was already there with contents kept them, and anything written since is
+ * someone else's, so both stay. Trashed rather than deleted, so it follows the
  * user's own deletion preference.
  */
 async function discardEmptyNote(
@@ -279,16 +297,15 @@ async function discardEmptyFolder(
 }
 
 /**
- * The frontmatter property every note this plugin writes carries. A file that
- * has it is one of ours and can be rewritten; a file that does not is the
- * user's, whoever put it there.
+ * The frontmatter property every note this plugin writes carries: the id of
+ * the email the note was made from.
  */
 const OWN_NOTE_PROPERTY = 'email2obsidianID';
 
 /**
- * How many names to try before giving up. Only a file the plugin did not
- * write costs an attempt, so reaching this means the folder is genuinely full
- * of foreign files under this subject — worth failing loudly over.
+ * How many names to try before giving up. Only a name that some other note or
+ * file already holds costs an attempt, so reaching this means the folder is
+ * genuinely full under this subject — worth failing loudly over.
  */
 const MAX_NAME_ATTEMPTS = 100;
 
@@ -301,8 +318,9 @@ const MAX_NAME_ATTEMPTS = 100;
  * landing a note from another device, another plugin, the user. Writing there
  * replaced that file's whole contents with an email, silently and with no
  * undo. Each name is therefore checked against the vault as it is right now,
- * and anything that is not this plugin's own note is treated as a collision
- * like any other: the namer is asked again and answers `-1`, `-2`, and so on.
+ * and anything that is not this same email's note — one this plugin made from
+ * a different email included — is a collision like any other: the namer is
+ * asked again and answers `-1`, `-2`, and so on.
  *
  * Concurrent workers stay safe because `reserve` still hands out and records
  * each candidate in one tick; the awaits here only decide whether to keep the
@@ -310,11 +328,11 @@ const MAX_NAME_ATTEMPTS = 100;
  *
  * A candidate can be occupied in either of two shapes: the plain note file
  * the namer named, or a per-email folder of the same base name with the note
- * inside it. This plugin's own note is rewritten where it already lives, in
- * either shape; it is never moved between them. A folder of the same name
- * that is not this plugin's per-email folder blocks only the folder shape, so
- * this email's files never go into it. Folder names are compared ignoring
- * letter case, as the disk under the vault may.
+ * inside it. Folders matter only when this email is to get one: then its own
+ * note is rewritten inside the folder it already has, and any other folder of
+ * that name is a collision, so this email's files never go into it. Otherwise
+ * the note takes the name the namer gave, and no folder is looked into. Folder
+ * names are compared ignoring letter case, as the disk under the vault may.
  */
 async function claimNotePath(
   vault: Vault,
@@ -329,25 +347,22 @@ async function claimNotePath(
 
     const existing = vault.getAbstractFileByPath(candidate);
     if (existing instanceof TFile) {
-      if (await isOwnNote(vault, existing)) return flat;
+      if (await isNoteOf(vault, existing, detail.id)) return flat;
       continue;
     }
     if (existing) continue;
+    if (!useFolder) return flat;
 
     const parent = folderAt(vault, dirname(candidate));
     const sameName = parent && childIgnoringCase(parent, basename(candidate, extname(candidate)));
     if (sameName instanceof TFolder) {
       const inner = childIgnoringCase(sameName, basename(candidate));
-      if (inner instanceof TFile && (await isOwnNote(vault, inner))) {
-        return { notePath: inner.path, attachmentFolder: useFolder ? sameName.path : undefined };
+      if (inner instanceof TFile && (await isNoteOf(vault, inner, detail.id))) {
+        return { notePath: inner.path, attachmentFolder: sameName.path };
       }
     }
-    if (sameName) {
-      if (useFolder) continue;
-      return flat;
-    }
+    if (sameName) continue;
 
-    if (!useFolder) return flat;
     const attachmentFolder = attachmentFolderFor(candidate);
     return { notePath: joinPosix(attachmentFolder, basename(candidate)), attachmentFolder };
   }
@@ -374,13 +389,14 @@ function attachmentFolderFor(candidate: string): string {
 }
 
 /**
- * Is this file one the plugin may rewrite?
+ * Is this file the note of email `emailId`, and so safe to rewrite with it?
  *
- * Its own notes carry `email2obsidianID` in their frontmatter. An empty file
- * counts too: that is what a run interrupted between creating the note and
- * filling it leaves behind, and there is no content in it to lose.
+ * Carrying `email2obsidianID` is not enough: two emails can share a subject,
+ * and rewriting one's note with the other loses it. The id has to match. An
+ * empty file counts too: that is what a run interrupted between creating the
+ * note and filling it leaves behind, and there is no content in it to lose.
  */
-async function isOwnNote(vault: Vault, file: TFile): Promise<boolean> {
+async function isNoteOf(vault: Vault, file: TFile, emailId: number): Promise<boolean> {
   let contents: string;
   try {
     contents = await vault.read(file);
@@ -389,9 +405,18 @@ async function isOwnNote(vault: Vault, file: TFile): Promise<boolean> {
     return false;
   }
   if (!contents.trim().length) return true;
+  return emailIdOf(contents) === emailId;
+}
+
+/** The id of the email a note was made from, or null if it names none. */
+function emailIdOf(contents: string): number | null {
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/.exec(contents);
-  if (!frontmatter) return false;
-  return new RegExp(`^${OWN_NOTE_PROPERTY}:`, 'm').test(frontmatter[1]);
+  if (!frontmatter) return null;
+  // Obsidian may requote the value when the user edits the note's properties.
+  const id = new RegExp(`^${OWN_NOTE_PROPERTY}:[ \\t]*["']?(\\d+)["']?[ \\t]*\\r?$`, 'm').exec(
+    frontmatter[1]
+  );
+  return id ? Number(id[1]) : null;
 }
 
 /**
@@ -432,15 +457,28 @@ function partitionByInline(
   return { inline, nonInline };
 }
 
+/**
+ * Write `contents` as the note of email `emailId`, or answer false and change
+ * nothing when the file has become a different email's note. Only another
+ * email's id stops it: a template plugin may fill the empty note the moment it
+ * is created, and treating that as foreign would push every email to `-1`.
+ */
 async function writeOrCreateNote(
   vault: Vault,
   path: string,
-  contents: string
-): Promise<void> {
+  contents: string,
+  emailId: number
+): Promise<boolean> {
   const existing = vault.getAbstractFileByPath(path);
-  if (existing instanceof TFile) {
-    await vault.process(existing, () => contents);
-    return;
+  if (!(existing instanceof TFile)) {
+    await vault.create(path, contents);
+    return true;
   }
-  await vault.create(path, contents);
+  let written = true;
+  await vault.process(existing, (current) => {
+    const holder = emailIdOf(current);
+    written = holder === null || holder === emailId;
+    return written ? contents : current;
+  });
+  return written;
 }

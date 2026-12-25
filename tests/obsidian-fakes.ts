@@ -114,8 +114,8 @@ export class Vault {
     return file;
   }
 
-  async process(file: TFile, producer: () => string): Promise<void> {
-    file.text = producer();
+  async process(file: TFile, producer: (data: string) => string): Promise<void> {
+    file.text = producer(file.text ?? '');
   }
 
   private attachToParent(file: FakeAbstractFile) {

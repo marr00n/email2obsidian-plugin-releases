@@ -1254,3 +1254,30 @@ describe('Vault Markers written two ways', () => {
     expect(result.declined).toBe(0);
   });
 });
+
+describe('repeated subjects across the attachment folders setting (issue 44)', () => {
+  /** One sync of one email titled Invoice, against whatever the Obsidian Vault holds. */
+  async function syncOne(vault: Vault, plugin: Plugin, id: number, useAttachmentFolders: boolean) {
+    const server = fakeServer([[{ id, subject: 'Invoice', attachment: true }]]);
+    return runSync({
+      mode: 'fetch-new',
+      settings: settings({ useAttachmentFolders }),
+      vault,
+      plugin,
+      client: createE2oClient({ apiKey: 'k', http: server.http }),
+    });
+  }
+
+  it('keeps every email when the setting is turned off after a folder was made', async () => {
+    const vault = new Vault();
+    const plugin = new Plugin(new App(vault));
+
+    await syncOne(vault, plugin, 1, true);
+    await syncOne(vault, plugin, 2, false);
+    await syncOne(vault, plugin, 3, false);
+
+    expect(noteText(vault, 'Notes/Invoice/Invoice.md')).toContain('email2obsidianID: 1');
+    expect(noteText(vault, 'Notes/Invoice.md')).toContain('email2obsidianID: 2');
+    expect(noteText(vault, 'Notes/Invoice-1.md')).toContain('email2obsidianID: 3');
+  });
+});
