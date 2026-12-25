@@ -62,8 +62,9 @@ export interface WriteEmailNoteResult {
  *
  * Reserves a note path, writes the note, saves the email's attachments and
  * inline images beside it, and hands back the path plus whatever went wrong
- * per file. The path it settles on never names a file that is not this same
- * email's note — see `claimNotePath`.
+ * per file. The path it settles on never names another note that was there
+ * before — see `claimNotePath`, and `writeOrCreateNote` for one that arrives
+ * while the files are being saved.
  *
  * ## The note is created empty before any file is saved
  *
@@ -157,9 +158,9 @@ export async function writeEmailNote(
       { inline, nonInline }
     );
   } catch (error) {
-    // Phase two never ran, so a note phase one made is still an empty
-    // placeholder (one that was already there kept its contents, and stays).
-    // Left there it is a blank note in the user's inbox for ever,
+    // The email was not written, so a note phase one made is normally still an
+    // empty placeholder (one that was already there kept its contents, and
+    // stays). Left there it is a blank note in the user's inbox for ever,
     // and because its name is taken the next run writes the same email
     // beside it as `-1`. Take it back before the failure goes up.
     await discardEmptyNote(ctx, notePath);
@@ -177,7 +178,8 @@ function hasDataUriEmbed(markdownBody: string): boolean {
 
 /**
  * Phase two: everything that happens once the empty note exists — the files,
- * the render, and the contents written into the note phase one created.
+ * the render, and the contents written into the note phase one created, or
+ * into the next free name if another email's note has taken that one.
  */
 async function fillNote(
   ctx: WriteEmailNoteContext,
@@ -202,7 +204,7 @@ async function fillNote(
     vault,
     fileManager,
     nonInlineAttachments: nonInline,
-    sourcePath: notePath,
+    sourcePath: claimed.notePath,
     downloader: downloadAttachment,
     report,
     sleep,
@@ -300,7 +302,7 @@ async function discardEmptyFolder(
  * The frontmatter property every note this plugin writes carries: the id of
  * the email the note was made from.
  */
-const OWN_NOTE_PROPERTY = 'email2obsidianID';
+const EMAIL_ID_PROPERTY = 'email2obsidianID';
 
 /**
  * How many names to try before giving up. Only a name that some other note or
@@ -413,7 +415,7 @@ function emailIdOf(contents: string): number | null {
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/.exec(contents);
   if (!frontmatter) return null;
   // Obsidian may requote the value when the user edits the note's properties.
-  const id = new RegExp(`^${OWN_NOTE_PROPERTY}:[ \\t]*["']?(\\d+)["']?[ \\t]*\\r?$`, 'm').exec(
+  const id = new RegExp(`^${EMAIL_ID_PROPERTY}:[ \\t]*["']?(\\d+)["']?[ \\t]*\\r?$`, 'm').exec(
     frontmatter[1]
   );
   return id ? Number(id[1]) : null;
@@ -461,7 +463,8 @@ function partitionByInline(
  * Write `contents` as the note of email `emailId`, or answer false and change
  * nothing when the file has become a different email's note. Only another
  * email's id stops it: a template plugin may fill the empty note the moment it
- * is created, and treating that as foreign would push every email to `-1`.
+ * is created, and treating that as foreign would push every email to `-1`. The
+ * cost is that any other text put there during the save is replaced too.
  */
 async function writeOrCreateNote(
   vault: Vault,
