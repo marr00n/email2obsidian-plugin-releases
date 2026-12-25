@@ -722,6 +722,29 @@ describe('writeEmailNote with "Give attachments their own folder" on', () => {
     expect(noteText(vault, 'Notes/Hello/Hello.md')).toBe(OWN_NOTE);
   });
 
+  it("steps out of its folder when a different email's note lands there during the download", async () => {
+    const other = ['---', 'email2obsidianID: 2', '---', '', 'Another email'].join('\n');
+    const { ctx, vault } = await folderContext({ 10: 'doc' });
+    const download = ctx.downloadAttachment;
+
+    const result = await writeEmailNote(
+      {
+        ...ctx,
+        downloadAttachment: async (id, name) => {
+          await vault.process(vault.getAbstractFileByPath('Notes/Hello/Hello.md') as TFile, () => other);
+          return download(id, name);
+        },
+      },
+      email({ attachments: [attachment({ id: 10, fileName: 'doc.txt' })] })
+    );
+
+    expect(result.notePath).toBe('Notes/Hello-1.md');
+    expect(noteText(vault, 'Notes/Hello/Hello.md')).toBe(other);
+    // The file stays where it was saved, and the moved note still links to it.
+    expect(vault.getAbstractFileByPath('Notes/Hello/doc.txt')).toBeTruthy();
+    expect(noteText(vault, 'Notes/Hello-1.md')).toContain('Notes/Hello/doc.txt');
+  });
+
   it('counts an existing per-email folder as taking its note name', async () => {
     const { ctx, vault } = await makeContext();
     await vault.createFolder('Notes/Invoice');
