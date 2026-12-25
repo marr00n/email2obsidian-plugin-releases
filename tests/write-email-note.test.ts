@@ -333,6 +333,83 @@ describe('writeEmailNote and files it did not write', () => {
     expect(noteText(vault, 'Notes/Hello.md')).toContain('Newer body');
   });
 
+  it('takes the next name rather than replacing the note of a different email', async () => {
+    // Id 12, so a match on the leading digit alone would also be caught.
+    const other = ['---', 'title: "Hello"', 'email2obsidianID: 12', '---', '', 'Another email'].join('\n');
+    const { ctx, vault } = await contextWithLateFile('Notes/Hello.md', other);
+
+    const result = await writeEmailNote(ctx, email());
+
+    expect(result.notePath).toBe('Notes/Hello-1.md');
+    expect(noteText(vault, 'Notes/Hello.md')).toBe(other);
+  });
+
+  it('still knows its own note after Obsidian has quoted the id', async () => {
+    const { ctx, vault } = await contextWithLateFile(
+      'Notes/Hello.md',
+      '---\r\nemail2obsidianID: "1"\r\n---\r\nOlder body'
+    );
+
+    const result = await writeEmailNote(ctx, email({ markdownBody: 'Newer body' }));
+
+    expect(result.notePath).toBe('Notes/Hello.md');
+    expect(noteText(vault, 'Notes/Hello.md')).toContain('Newer body');
+  });
+
+  it('leaves its own existing note as it was when the save fails part way', async () => {
+    const own = ['---', 'email2obsidianID: 1', '---', '', 'Older body'].join('\n');
+    const { ctx, vault } = await contextWithLateFile('Notes/Hello.md', own);
+
+    await expect(
+      writeEmailNote(
+        {
+          ...ctx,
+          sleep: async () => {},
+          downloadAttachment: async () => {
+            throw new ApiError('rate-limited', 'Slow down', 429);
+          },
+        },
+        email({ attachments: [attachment({ id: 10 })] })
+      )
+    ).rejects.toThrow('Slow down');
+
+    expect(noteText(vault, 'Notes/Hello.md')).toBe(own);
+  });
+
+  /** A context whose attachment download puts `contents` into the claimed note. */
+  async function contextFilledDuringDownload(path: string, contents: string) {
+    const { ctx, vault } = await makeContext({ 10: 'doc' });
+    const download = ctx.downloadAttachment;
+    const filling: WriteEmailNoteContext = {
+      ...ctx,
+      downloadAttachment: async (id, name) => {
+        await vault.process(vault.getAbstractFileByPath(path) as TFile, () => contents);
+        return download(id, name);
+      },
+    };
+    return { ctx: filling, vault };
+  }
+
+  it("leaves a different email's note that lands while attachments download", async () => {
+    const other = ['---', 'email2obsidianID: 2', '---', '', 'Another email'].join('\n');
+    const { ctx, vault } = await contextFilledDuringDownload('Notes/Hello.md', other);
+
+    const result = await writeEmailNote(ctx, email({ attachments: [attachment({ id: 10 })] }));
+
+    expect(result.notePath).toBe('Notes/Hello-1.md');
+    expect(noteText(vault, 'Notes/Hello.md')).toBe(other);
+    expect(noteText(vault, 'Notes/Hello-1.md')).toContain('Notes/file-10.txt');
+  });
+
+  it('still fills its note when a template plugin wrote into the empty one', async () => {
+    const { ctx, vault } = await contextFilledDuringDownload('Notes/Hello.md', '# My template');
+
+    const result = await writeEmailNote(ctx, email({ attachments: [attachment({ id: 10 })] }));
+
+    expect(result.notePath).toBe('Notes/Hello.md');
+    expect(noteText(vault, 'Notes/Hello.md')).toContain('email2obsidianID: 1');
+  });
+
   it('claims an empty file, which is all an interrupted run of its own leaves', async () => {
     // Phase one writes the note empty and phase two fills it. A crash between
     // the two leaves nothing to lose, so the name stays usable.
@@ -620,15 +697,29 @@ describe('writeEmailNote with "Give attachments their own folder" on', () => {
     expect(vault.getAbstractFileByPath('Notes/Hello/Hello.md')).toBeNull();
   });
 
-  it('with the setting off, rewrites its own note found inside a per-email folder', async () => {
+  it('with the setting off, leaves its own note inside a folder alone and writes beside it', async () => {
     const { ctx, vault } = await makeContext();
     await vault.createFolder('Notes/Hello');
     await vault.create('Notes/Hello/Hello.md', OWN_NOTE);
 
     const result = await writeEmailNote(ctx, email({ markdownBody: 'Newer body' }));
 
-    expect(result.notePath).toBe('Notes/Hello/Hello.md');
-    expect(vault.getAbstractFileByPath('Notes/Hello.md')).toBeNull();
+    expect(result.notePath).toBe('Notes/Hello.md');
+    expect(noteText(vault, 'Notes/Hello/Hello.md')).toBe(OWN_NOTE);
+  });
+
+  it("with the setting on, does not rewrite a different email's note in a same-named folder", async () => {
+    const { ctx, vault } = await folderContext({ 10: 'doc' });
+    await vault.createFolder('Notes/Hello');
+    await vault.create('Notes/Hello/Hello.md', OWN_NOTE);
+
+    const result = await writeEmailNote(
+      ctx,
+      email({ id: 2, attachments: [attachment({ id: 10, fileName: 'doc.txt' })] })
+    );
+
+    expect(result.notePath).toBe('Notes/Hello-1/Hello-1.md');
+    expect(noteText(vault, 'Notes/Hello/Hello.md')).toBe(OWN_NOTE);
   });
 
   it('counts an existing per-email folder as taking its note name', async () => {
